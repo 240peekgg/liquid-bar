@@ -1,8 +1,39 @@
-# Liquid Bar
+<div align="center">
+
+# Liquid Bar — 240 Hz Vulkan Liquid Glass Dock & Notifications
+
+### **~40 MB RAM (Dock) · 32 MB RAM (Notifications) · 14 MiB VRAM · 0% CPU в простое · Настоящее преломление стекла на GPU**
+
+![RAM Dock](https://img.shields.io/badge/Dock%20RAM-~40%20MB%20Dirty-0ea5e9?style=for-the-badge)
+![RAM Notify](https://img.shields.io/badge/Notify%20RAM-32%20MB%20Dirty-6366f1?style=for-the-badge)
+![VRAM](https://img.shields.io/badge/VRAM-14%20MiB-10b981?style=for-the-badge)
+![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.0%25-22c55e?style=for-the-badge)
+![Refresh](https://img.shields.io/badge/Vulkan-240%20Hz%20Spring%20Physics-f59e0b?style=for-the-badge)
+![KDE](https://img.shields.io/badge/KDE%20Plasma%206-Wayland-3b82f6?style=for-the-badge)
+
+<br>
+
+![Liquid Bar — Vulkan Liquid Glass Dock](assets/dock.png)
+
+<br>
+
+![Liquid Bar — Vulkan Liquid Glass Notifications](assets/notify.png)
+
+</div>
+
+---
 
 Ультралёгкий **Liquid Glass** док-бар (`liquid-dock`) и демон уведомлений (`liquid-notify`) для **KDE Plasma 6 (KWin Wayland)** на чистом **C++20 / Wayland / Vulkan / PipeWire / Cairo**.
 
-Настоящее преломление стекла в реальном времени (2-pass linear-light Gaussian blur + оптический бевел + 7-полосная хроматическая дисперсия + римлайт) работает прямо на GPU через Vulkan — **поддерживает живые/видео-обои и движущиеся окна за стеклом**, потребляет **~0% CPU/GPU в простое** и **~14 MiB VRAM**, и выдаёт честные **240 Гц** с пружинной физикой и объёмосохраняющей «желейностью» в стиле iOS 26/27 Liquid Glass.
+Настоящее преломление стекла в реальном времени (2-pass linear-light Gaussian blur + оптический бевел + 7-полосная хроматическая дисперсия + римлайт) работает прямо на GPU через Vulkan — **поддерживает живые/видео-обои и движущиеся окна за стеклом**, и выдаёт честные **240 Гц** с пружинной физикой и объёмосохраняющей «желейностью» в стиле iOS 26/27 Liquid Glass.
+
+## Потребление ресурсов (реальный замер на `2560×1440 @ 240 Hz`, RTX 5060)
+
+| Процесс | CPU (покой) | Чистая RAM (`Private_Dirty`) | С общими либами (`PSS`) | VRAM (GPU) | GPU (`SM`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`liquid-dock`** *(Vulkan)* | **`0.00%`** | **`~40–77 MB`** *(40 MB покой)* | `103–122 MB` | **`14 MiB`** | **`0%`** |
+| **`liquid-notify`** *(Vulkan)* | **`0.00%`** | **`32.4 MB`** | `56.4 MB` | **`14 MiB`** | **`0%`** |
+| `plasmashell` *(для сравнения)* | `0.00%` | `116–320 MB` | `140–563 MB` | `121–753 MiB` | — |
 
 ---
 
