@@ -1741,6 +1741,7 @@ void DockApp::rebuildItems() {
     struct PrevAnim {
         Spring1D scaleSpring{1.0f, 0.0f};
         Spring1D pressSpring{0.0f, 0.0f};
+        Spring1D offsetSpring{0.0f, 0.0f};
         float bouncePhase = 0.0f;
         Spring1D presenceSpring{1.0f, 0.0f};
         float runningGlow = 0.0f;
@@ -1757,7 +1758,7 @@ void DockApp::rebuildItems() {
     for (size_t i = 0; i < m_items.size(); ++i) {
         const auto &it = m_items[i];
         prevAnim[it.id] = {
-            it.scaleSpring, it.pressSpring, it.bouncePhase, it.presenceSpring,
+            it.scaleSpring, it.pressSpring, it.offsetSpring, it.bouncePhase, it.presenceSpring,
             it.runningGlow, it.activeGlowSpring, it.minDim,
             it.restCx, it.restCy, it.cx, it.cy, it.drawSize, static_cast<int>(i)
         };
@@ -1767,6 +1768,7 @@ void DockApp::rebuildItems() {
         if (auto it = prevAnim.find(item.id); it != prevAnim.end()) {
             item.scaleSpring = it->second.scaleSpring;
             item.pressSpring = it->second.pressSpring;
+            item.offsetSpring = it->second.offsetSpring;
             item.bouncePhase = it->second.bouncePhase;
             item.presenceSpring = it->second.presenceSpring;
             item.runningGlow = it->second.runningGlow;
@@ -2018,6 +2020,9 @@ void DockApp::onPointerLeave(wl_surface *surface) {
         m_dockSettings.onPointerLeave();
     }
     if (surface == m_surface) {
+        if (m_dragging) {
+            finishDrag();
+        }
         m_pointerInsideDock = false;
         m_hoveredIdx = -1;
         m_pressedId.clear();
@@ -2057,6 +2062,19 @@ void DockApp::onPointerMotion(double x, double y) {
     if (m_pointerSurface == m_surface) {
         m_mouseX = x;
         m_mouseY = y;
+        if (m_dragging) {
+            float curPrimary = isHorizontal() ? float(x) : float(y);
+            m_dragPrimaryPos = curPrimary - m_dragPointerOffset;
+        } else if (!m_pressedId.empty() && !m_menuOpen) {
+            double dp = isHorizontal() ? std::abs(x - m_pressStartX) : std::abs(y - m_pressStartY);
+            if (dp >= 10.0) {
+                int idx = findItemIndexById(m_pressedId);
+                if (idx >= 0 && idx < static_cast<int>(m_items.size()) &&
+                    !m_items[idx].isLauncher && !m_items[idx].removing) {
+                    startDrag(idx);
+                }
+            }
+        }
         if (m_menuOpen && !m_menuClosing) {
             int hit = -1;
             if (x >= m_menuX && x <= m_menuX + m_menuW && y >= m_menuY && y <= m_menuY + m_menuH) {
@@ -2108,13 +2126,19 @@ void DockApp::onPointerButton(uint32_t serial, uint32_t button, uint32_t state) 
     }
     if (m_pointerSurface != m_surface) {
         if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+            if (m_dragging) finishDrag();
             m_pressedId.clear();
         }
         return;
     }
 
-    // Handle left-button release (fires tactile click if released on the same icon)
+    // Handle left-button release (finishes drag-to-reorder OR fires tactile click)
     if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        if (button == BTN_LEFT && m_dragging) {
+            m_pressedId.clear();
+            finishDrag();
+            return;
+        }
         if (button == BTN_LEFT && !m_pressedId.empty()) {
             std::string releasedId = std::move(m_pressedId);
             m_pressedId.clear();
@@ -2143,14 +2167,156 @@ void DockApp::onPointerButton(uint32_t serial, uint32_t button, uint32_t state) 
 
     if (m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size()) && !m_items[m_hoveredIdx].removing) {
         if (button == BTN_LEFT) {
-            // Tactile press compression; action executes cleanly on release
+            // Tactile press compression; drag starts if moved >= 10px, click fires on release
             m_pressedId = m_items[m_hoveredIdx].id;
+            m_pressStartX = m_mouseX;
+            m_pressStartY = m_mouseY;
         } else {
             handleDockClick(m_hoveredIdx, button);
         }
     } else if (button == BTN_RIGHT) {
         openContextMenu(-1, m_mouseX, m_mouseY);
     }
+    wakeRender();
+}
+
+void DockApp::startDrag(int itemIdx) {
+    if (itemIdx < 0 || itemIdx >= static_cast<int>(m_items.size())) return;
+    auto &item = m_items[itemIdx];
+    if (item.isLauncher || item.removing) return;
+
+    disarmPreviewOpenTimer();
+    if (m_preview.isOpen()) m_preview.requestClose();
+
+    const bool horiz = isHorizontal();
+    float cursorPrimary = horiz ? float(m_mouseX) : float(m_mouseY);
+    float itemPrimary = horiz ? item.cx : item.cy;
+
+    m_dragging = true;
+    m_dragOrderChanged = false;
+    m_draggedId = item.id;
+    m_lastDraggedId = item.id;
+    m_pressedId.clear(); // release press squash smoothly into lifted state!
+    m_dragPointerOffset = std::clamp(cursorPrimary - itemPrimary, -m_config.icon_size * 0.5f, m_config.icon_size * 0.5f);
+    m_dragPrimaryPos = cursorPrimary - m_dragPointerOffset;
+    m_dragPrevPrimary = m_dragPrimaryPos;
+    m_dragVel = 0.0f;
+    m_dragLiftSpring.vel += 2.2f;
+    item.offsetSpring.snap(0.0f);
+    wakeRender();
+}
+
+void DockApp::updateDragReorder(float dt) {
+    if (!m_dragging || m_draggedId.empty()) return;
+    int dragIdx = findItemIndexById(m_draggedId);
+    if (dragIdx < 0 || dragIdx >= static_cast<int>(m_items.size()) || m_items[dragIdx].removing) {
+        finishDrag();
+        return;
+    }
+
+    const bool horiz = isHorizontal();
+    const bool draggedPinned = m_items[dragIdx].pinned;
+
+    // Soft elastic clamp to the dragged item's own group bounds (pinned vs unpinned)
+    float minBound = 1e9f, maxBound = -1e9f;
+    for (const auto &it : m_items) {
+        if (it.isLauncher || it.removing || it.pinned != draggedPinned) continue;
+        float rc = horiz ? it.restCx : it.restCy;
+        minBound = std::min(minBound, rc);
+        maxBound = std::max(maxBound, rc);
+    }
+    if (minBound <= maxBound) {
+        float raw = (horiz ? float(m_mouseX) : float(m_mouseY)) - m_dragPointerOffset;
+        if (raw < minBound) {
+            raw = minBound - (minBound - raw) * 0.25f;
+        } else if (raw > maxBound) {
+            raw = maxBound + (raw - maxBound) * 0.25f;
+        }
+        m_dragPrimaryPos = raw;
+    }
+
+    float instVel = (dt > 0.0005f) ? ((m_dragPrimaryPos - m_dragPrevPrimary) / dt) : 0.0f;
+    float velAlpha = 1.0f - std::exp(-22.0f * dt);
+    m_dragVel += (std::clamp(instVel, -3200.0f, 3200.0f) - m_dragVel) * velAlpha;
+    m_dragPrevPrimary = m_dragPrimaryPos;
+
+    std::vector<DragSlotInfo> slots;
+    slots.reserve(m_items.size());
+    for (const auto &it : m_items) {
+        slots.push_back({it.pinned, it.isLauncher, it.removing, horiz ? it.restCx : it.restCy});
+    }
+
+    int targetIdx = computeDragReorderTargetIdx(slots, dragIdx, m_dragPrimaryPos);
+    if (targetIdx == dragIdx) return;
+
+    // Record each item's current pure slot center (without spring offset) so neighbors glide seamlessly!
+    std::unordered_map<std::string, float> prevSlot;
+    prevSlot.reserve(m_items.size());
+    for (const auto &it : m_items) {
+        float cur = horiz ? it.cx : it.cy;
+        prevSlot[it.id] = cur - it.offsetSpring.val;
+    }
+
+    if (targetIdx < dragIdx) {
+        std::rotate(m_items.begin() + targetIdx, m_items.begin() + dragIdx, m_items.begin() + dragIdx + 1);
+    } else {
+        std::rotate(m_items.begin() + dragIdx, m_items.begin() + dragIdx + 1, m_items.begin() + targetIdx + 1);
+    }
+
+    // Keep m_config.pinned_apps in exact sync with pinned order
+    if (draggedPinned) {
+        std::vector<std::string> newPinned;
+        for (const auto &it : m_items) {
+            if (it.pinned && !it.isLauncher && !it.removing) {
+                newPinned.push_back(it.id);
+            }
+        }
+        m_config.pinned_apps = std::move(newPinned);
+    }
+    m_dragOrderChanged = true;
+
+    // Recompute new slot centers, then inject exact delta into each shifted neighbor's offsetSpring!
+    computeLayout();
+    for (auto &it : m_items) {
+        if (it.id == m_draggedId) continue;
+        auto pit = prevSlot.find(it.id);
+        if (pit == prevSlot.end()) continue;
+        float newSlot = (horiz ? it.cx : it.cy) - it.offsetSpring.val;
+        float delta = pit->second - newSlot;
+        if (std::abs(delta) > 1.0f) {
+            it.offsetSpring.val += delta;
+            it.scaleSpring.vel += 1.35f; // subtle elastic jelly nudge as neighbor glides across!
+        }
+    }
+}
+
+void DockApp::finishDrag() {
+    if (!m_dragging) return;
+    int dragIdx = findItemIndexById(m_draggedId);
+    bool wasPinned = false;
+    if (dragIdx >= 0 && dragIdx < static_cast<int>(m_items.size())) {
+        auto &item = m_items[dragIdx];
+        wasPinned = item.pinned;
+        const bool horiz = isHorizontal();
+        // Temporarily end drag so computeLayout gives the exact resting slot for the dropped icon
+        m_dragging = false;
+        computeLayout();
+        float slotPrimary = (horiz ? item.cx : item.cy) - item.offsetSpring.val;
+        item.offsetSpring.val = m_dragPrimaryPos - slotPrimary;
+        item.offsetSpring.vel = std::clamp(m_dragVel * 0.35f, -1800.0f, 1800.0f);
+    } else {
+        m_dragging = false;
+    }
+
+    if (m_dragOrderChanged && wasPinned) {
+        m_ignoreConfigUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        saveConfig(m_config);
+    }
+
+    m_dragOrderChanged = false;
+    m_draggedId.clear();
+    m_dragVel = 0.0f;
+    updateMinimizedGeometries();
     wakeRender();
 }
 
@@ -2491,7 +2657,7 @@ void DockApp::updateAnimations(float rawDt) {
     const bool menuInteractive = m_menuOpen && !m_menuClosing;
     const bool fsSuppressed = (std::chrono::steady_clock::now() < m_suppressFsHideUntil);
     const bool fullscreenHide = m_fullscreenActive && m_config.hide_on_fullscreen && !m_fullscreenPeek && !fsSuppressed;
-    const bool dodgeHide = !m_fullscreenPeek &&
+    const bool dodgeHide = !m_fullscreenPeek && !m_dragging &&
                            (m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized)) &&
                            !m_pointerInsideDock && !m_hideGraceActive && !menuInteractive &&
                            !m_launcher.isOpen() && !m_preview.isOpen();
@@ -2563,9 +2729,23 @@ void DockApp::updateAnimations(float rawDt) {
         item.pressSpring.step(targetPress, targetPress > 0.5f ? 0.16f : 0.26f,
                               targetPress > 0.5f ? 0.72f : 0.46f, dt, 0.005f, 0.035f, stillMoving);
 
+        // Buttery elastic reorder glide for swapped neighbors & dropped icon snap-in!
+        if (!m_dragging || item.id != m_draggedId) {
+            item.offsetSpring.step(0.0f, 0.28f, 0.60f, dt, 0.25f, 2.5f, stillMoving);
+        }
+
         if (item.demandsAttention && !item.removing && !item.active && m_visibility > 0.05f) {
             anyAttention = true;
         }
+    }
+    m_dragLiftSpring.step(m_dragging ? 1.0f : 0.0f, m_dragging ? 0.24f : 0.26f,
+                          m_dragging ? 0.56f : 0.68f, dt, 0.004f, 0.025f, stillMoving);
+    if (!m_dragging && m_dragLiftSpring.val <= 0.005f) {
+        m_lastDraggedId.clear();
+    }
+    if (m_dragging) {
+        updateDragReorder(dt);
+        stillMoving = true;
     }
     // Never keep the dock spinning at 240Hz indefinitely just for an unread badge pulse;
     // the periodic 500ms timer ticks the subtle attention pulse with ~0% CPU instead!
@@ -2591,7 +2771,7 @@ void DockApp::updateAnimations(float rawDt) {
     const bool horiz = isHorizontal();
     const float cursorPrimary = horiz ? float(m_mouseX) : float(m_mouseY);
     const float cursorCross = horiz ? float(m_mouseY) : float(m_mouseX);
-    const bool hoverActive = m_pointerInsideDock && !menuInteractive && m_visibility > 0.25f;
+    const bool hoverActive = m_pointerInsideDock && !menuInteractive && !m_dragging && m_visibility > 0.25f;
 
     bool inCrossBand = false;
     if (hoverActive && m_restPillW > 4.0f && m_restPillH > 4.0f) {
@@ -2875,7 +3055,10 @@ void DockApp::computeLayout() {
         float lift = (m_items[i].drawSize - base) * 0.46f * p + bounce;
 
         if (horiz) {
-            m_items[i].cx = cursor + slotSpan * 0.5f;
+            float slotCx = cursor + slotSpan * 0.5f;
+            m_items[i].cx = (m_dragging && m_items[i].id == m_draggedId)
+                ? m_dragPrimaryPos
+                : (slotCx + m_items[i].offsetSpring.val);
             m_items[i].restCx = restCursor + restSlotSpan * 0.5f;
             m_items[i].restCy = m_restPillY + m_restPillH * 0.5f;
             float baseCenterY = m_pillY + m_pillH * 0.5f;
@@ -2883,7 +3066,10 @@ void DockApp::computeLayout() {
                 ? (baseCenterY - lift)
                 : (baseCenterY + lift);
         } else {
-            m_items[i].cy = cursor + slotSpan * 0.5f;
+            float slotCy = cursor + slotSpan * 0.5f;
+            m_items[i].cy = (m_dragging && m_items[i].id == m_draggedId)
+                ? m_dragPrimaryPos
+                : (slotCy + m_items[i].offsetSpring.val);
             m_items[i].restCy = restCursor + restSlotSpan * 0.5f;
             m_items[i].restCx = m_restPillX + m_restPillW * 0.5f;
             float baseCenterX = m_pillX + m_pillW * 0.5f;
@@ -2895,7 +3081,10 @@ void DockApp::computeLayout() {
         cursor += slotSpan;
         restCursor += restSlotSpan;
         if (static_cast<int>(i) == sepAfterIdx && sepGap > 0.5f) {
-            m_separatorPos = cursor + sepGap * 0.5f;
+            // Center the separator exactly between the last pinned icon and the first unpinned icon
+            // (accounting for the icon_spacing added before item i+1!)
+            float nextP = (i + 1 < m_items.size()) ? std::clamp(m_items[i + 1].presenceSpring.val, 0.0f, 1.0f) : 1.0f;
+            m_separatorPos = cursor + (sepGap + spacing * nextP) * 0.5f;
             cursor += sepGap;
             restCursor += sepGap;
         }
@@ -3121,46 +3310,76 @@ void DockApp::renderUiToCairo(bool drawFallbackPill) {
             cairo_stroke(cr);
         }
 
-        for (size_t i = 0; i < m_items.size(); ++i) {
-            const auto &item = m_items[i];
+        auto drawSingleDockItem = [&](const DockItem &item) {
             float pRaw = item.presenceSpring.val;
             float p = std::clamp(pRaw, 0.0f, 1.0f);
-            if (p <= 0.01f) continue;
+            if (p <= 0.01f) return;
             float itemAlpha = visAlpha * p;
+
+            const bool isElevatedDrag = !m_lastDraggedId.empty() && item.id == m_lastDraggedId &&
+                                        (m_dragging || m_dragLiftSpring.val > 0.01f);
+            float dragLift = isElevatedDrag ? std::max(0.0f, m_dragLiftSpring.val) : 0.0f;
 
             // Volume-preserving iOS 26/27 jelly squash-and-stretch:
             // - Press compresses vertically (-13%) and bulges horizontally (+9%), rebounding elastically on release!
-            // - Magnification velocity & launch hop add subtle living elasticity!
-            float popScale = std::clamp(0.76f + 0.24f * pRaw, 0.65f, 1.12f);
-            float press = item.pressSpring.val; // overshoots negative slightly on release -> lively pop!
+            // - Dragging lifts icon (+16% scale, -9px float) with velocity jelly stretch & soft shadow!
+            float popScale = std::clamp(0.76f + 0.24f * pRaw, 0.65f, 1.12f) * (1.0f + 0.16f * dragLift);
+            float press = item.pressSpring.val;
             float pressSx = std::clamp(1.0f + 0.09f * press, 0.88f, 1.14f);
             float pressSy = std::clamp(1.0f - 0.13f * press, 0.82f, 1.12f);
 
             JellyScale magJelly = computeSignedJellyScale(item.scaleSpring.vel, 0.020f, 0.055f);
             JellyScale hopJelly = launchBounceJelly(item.bouncePhase);
-            float iconSx = pressSx * (isHorizontal() ? magJelly.perp : magJelly.along) * hopJelly.perp;
-            float iconSy = pressSy * (isHorizontal() ? magJelly.along : magJelly.perp) * hopJelly.along;
+            float motionVel = (m_dragging && item.id == m_draggedId) ? m_dragVel : item.offsetSpring.vel;
+            JellyScale glideJelly = computeJellyScale(motionVel, 0.00018f, 0.09f);
+
+            float iconSx = pressSx * (isHorizontal() ? (magJelly.perp * glideJelly.along) : (magJelly.along * glideJelly.perp)) * hopJelly.perp;
+            float iconSy = pressSy * (isHorizontal() ? (magJelly.along * glideJelly.perp) : (magJelly.perp * glideJelly.along)) * hopJelly.along;
             float visW = item.drawSize * popScale * iconSx;
             float visH = item.drawSize * popScale * iconSy;
 
+            float drawCx = item.cx;
+            float drawCy = item.cy;
+            float floatPx = 9.0f * dragLift;
+            if (m_config.position == DockPosition::Bottom) drawCy -= floatPx;
+            else if (m_config.position == DockPosition::Top) drawCy += floatPx;
+            else if (m_config.position == DockPosition::Left) drawCx += floatPx;
+            else drawCx -= floatPx;
+
             if (item.isLauncher) {
                 cairo_save(cr);
-                cairo_translate(cr, item.cx, item.cy);
+                cairo_translate(cr, drawCx, drawCy);
                 cairo_scale(cr, iconSx, iconSy);
                 drawSearchLauncherIcon(cr, 0.0, 0.0, item.drawSize * popScale, itemAlpha,
                                        m_config.icon_tint_mode, m_config.icon_tint_r,
                                        m_config.icon_tint_g, m_config.icon_tint_b,
                                        m_config.icon_tint_strength);
                 cairo_restore(cr);
-                continue;
+                return;
             }
+
+            if (dragLift > 0.02f) {
+                // Soft contact shadow under lifted dragged icon
+                cairo_save(cr);
+                cairo_translate(cr, item.cx, item.cy + (isHorizontal() ? 4.0 : 0.0));
+                cairo_scale(cr, visW * 0.52, visH * 0.24);
+                cairo_pattern_t *sh = cairo_pattern_create_radial(0, 0, 0.1, 0, 0, 1.0);
+                cairo_pattern_add_color_stop_rgba(sh, 0.0, 0.0, 0.0, 0.0, 0.42 * std::clamp(dragLift, 0.0f, 1.0f) * itemAlpha);
+                cairo_pattern_add_color_stop_rgba(sh, 1.0, 0.0, 0.0, 0.0, 0.0);
+                cairo_set_source(cr, sh);
+                cairo_arc(cr, 0, 0, 1.0, 0, 2 * M_PI);
+                cairo_fill(cr);
+                cairo_pattern_destroy(sh);
+                cairo_restore(cr);
+            }
+
             cairo_surface_t *icon = getDockIconSurface(item.iconName, item.label);
             if (icon) {
                 int iw = cairo_image_surface_get_width(icon);
                 int ih = cairo_image_surface_get_height(icon);
                 if (iw > 0 && ih > 0) {
                     cairo_save(cr);
-                    cairo_translate(cr, item.cx - visW * 0.5, item.cy - visH * 0.5);
+                    cairo_translate(cr, drawCx - visW * 0.5, drawCy - visH * 0.5);
                     cairo_scale(cr, visW / double(iw), visH / double(ih));
                     cairo_set_source_surface(cr, icon, 0, 0);
                     cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
@@ -3171,7 +3390,7 @@ void DockApp::renderUiToCairo(bool drawFallbackPill) {
 
             // Smoothly morphing running / active / minimized / attention indicator
             if (m_config.show_indicators && item.runningGlow > 0.01f) {
-                double runA = std::clamp(double(item.runningGlow), 0.0, 1.0);
+                double runA = std::clamp(double(item.runningGlow), 0.0, 1.0) * (1.0 - 0.65 * std::clamp(double(dragLift), 0.0, 1.0));
                 double glowRaw = std::max(0.0, double(item.activeGlowSpring.val));
                 double glow = std::clamp(glowRaw, 0.0, 1.0);
                 double dim = std::clamp(double(item.minDim), 0.0, 1.0);
@@ -3228,6 +3447,19 @@ void DockApp::renderUiToCairo(bool drawFallbackPill) {
                     }
                 }
             }
+        };
+
+        int topDragIdx = -1;
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            if (!m_lastDraggedId.empty() && m_items[i].id == m_lastDraggedId &&
+                (m_dragging || m_dragLiftSpring.val > 0.01f)) {
+                topDragIdx = static_cast<int>(i);
+                continue;
+            }
+            drawSingleDockItem(m_items[i]);
+        }
+        if (topDragIdx >= 0 && topDragIdx < static_cast<int>(m_items.size())) {
+            drawSingleDockItem(m_items[topDragIdx]);
         }
 
         // Elastic iOS 26/27 Liquid Glass tooltip pill (glides with momentum + velocity jelly stretch!)

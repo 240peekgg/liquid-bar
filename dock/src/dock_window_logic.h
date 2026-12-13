@@ -358,4 +358,61 @@ inline std::string pickNextCycledWindowUuid(
     return stable[nextIdx];
 }
 
+struct DragSlotInfo {
+    bool pinned = false;
+    bool isLauncher = false;
+    bool removing = false;
+    float restCenter = 0.0f;
+};
+
+// Computes the target slot index for a dragged dock icon within its own group
+// (pinned apps stay after the launcher and before the separator; unpinned apps stay after the separator).
+inline int computeDragReorderTargetIdx(
+    const std::vector<DragSlotInfo> &slots,
+    int draggedIdx,
+    float dragPrimary) {
+    int n = static_cast<int>(slots.size());
+    if (draggedIdx < 0 || draggedIdx >= n) return draggedIdx;
+    const auto &dragged = slots[draggedIdx];
+    if (dragged.isLauncher || dragged.removing) return draggedIdx;
+
+    // Collect valid sibling indices in the same group (pinned vs unpinned)
+    int groupStart = -1;
+    int groupEnd = -1;
+    for (int i = 0; i < n; ++i) {
+        if (slots[i].isLauncher || slots[i].removing) continue;
+        if (slots[i].pinned != dragged.pinned) continue;
+        if (groupStart < 0) groupStart = i;
+        groupEnd = i;
+    }
+    if (groupStart < 0 || groupStart == groupEnd) return draggedIdx;
+
+    int target = draggedIdx;
+    while (target > groupStart) {
+        int prev = target - 1;
+        while (prev >= groupStart && (slots[prev].isLauncher || slots[prev].removing || slots[prev].pinned != dragged.pinned)) {
+            --prev;
+        }
+        if (prev < groupStart) break;
+        if (dragPrimary < slots[prev].restCenter) {
+            target = prev;
+        } else {
+            break;
+        }
+    }
+    while (target < groupEnd) {
+        int next = target + 1;
+        while (next <= groupEnd && (slots[next].isLauncher || slots[next].removing || slots[next].pinned != dragged.pinned)) {
+            ++next;
+        }
+        if (next > groupEnd) break;
+        if (dragPrimary > slots[next].restCenter) {
+            target = next;
+        } else {
+            break;
+        }
+    }
+    return target;
+}
+
 } // namespace liquiddock

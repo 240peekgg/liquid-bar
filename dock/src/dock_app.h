@@ -73,6 +73,7 @@ struct DockItem {
 
     Spring1D scaleSpring{1.0f, 0.0f};
     Spring1D pressSpring{0.0f, 0.0f};    // 0 = released, 1 = pressed (juicy jelly squash + spring rebound)
+    Spring1D offsetSpring{0.0f, 0.0f};   // primary-axis spring offset for buttery drag-to-reorder swaps
     float bouncePhase = 0.0f;
     Spring1D presenceSpring{1.0f, 0.0f}; // 0 -> 1 bouncy pop-in, 1 -> 0 smooth collapse
     bool removing = false;
@@ -176,6 +177,9 @@ private:
 
     int findItemIndexById(const std::string &id) const;
     void handleDockClick(int itemIdx, uint32_t button);
+    void startDrag(int itemIdx);
+    void updateDragReorder(float dt);
+    void finishDrag();
     void openContextMenu(int itemIdx, double x, double y);
     void closeContextMenu();
     void handleContextMenuClick(double x, double y);
@@ -307,13 +311,25 @@ private:
     float m_animClockSec = 0.0f;
     InputRegionKey m_lastInputKey{};
 
-    // Pointer state
+    // Pointer & drag-to-reorder state
     wl_surface *m_pointerSurface = nullptr;
     bool m_pointerInsideDock = false;
     double m_mouseX = -1000.0;
     double m_mouseY = -1000.0;
     int m_hoveredIdx = -1;
     std::string m_pressedId;
+    double m_pressStartX = 0.0;
+    double m_pressStartY = 0.0;
+
+    bool m_dragging = false;
+    bool m_dragOrderChanged = false;
+    std::string m_draggedId;
+    std::string m_lastDraggedId;
+    float m_dragPointerOffset = 0.0f; // cursorPrimary - iconPrimary at drag grab
+    float m_dragPrimaryPos = 0.0f;
+    float m_dragPrevPrimary = 0.0f;
+    float m_dragVel = 0.0f;
+    Spring1D m_dragLiftSpring{0.0f, 0.0f};
 
     // Visibility & Liquid Glass jelly springs (1.0 = shown, 0.0 = hidden under screen edge)
     Spring1D m_visSpring{1.0f, 0.0f};

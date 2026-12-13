@@ -222,6 +222,39 @@ static void testMultiWindowScrollCyclingAndPreviewIgnored() {
     std::printf("[PASS] testMultiWindowScrollCyclingAndPreviewIgnored\n");
 }
 
+static void testDragReorderBoundsAndSwaps() {
+    // [0: launcher], [1..3: pinned], [4..5: unpinned]
+    std::vector<DragSlotInfo> slots = {
+        {true,  true,  false, 100.0f}, // launcher
+        {true,  false, false, 160.0f}, // pinned A
+        {true,  false, false, 220.0f}, // pinned B
+        {true,  false, false, 280.0f}, // pinned C
+        {false, false, false, 360.0f}, // unpinned X
+        {false, false, false, 420.0f}, // unpinned Y
+    };
+
+    // Launcher can never be reordered
+    assert(computeDragReorderTargetIdx(slots, 0, 250.0f) == 0);
+
+    // Dragging pinned B right past pinned C -> moves to index 3, NEVER crosses separator into unpinned!
+    assert(computeDragReorderTargetIdx(slots, 2, 295.0f) == 3);
+    assert(computeDragReorderTargetIdx(slots, 2, 500.0f) == 3);
+
+    // Dragging pinned B left past pinned A -> moves to index 1, NEVER crosses launcher at index 0!
+    assert(computeDragReorderTargetIdx(slots, 2, 150.0f) == 1);
+    assert(computeDragReorderTargetIdx(slots, 2, 10.0f) == 1);
+
+    // Staying between neighbors -> no swap
+    assert(computeDragReorderTargetIdx(slots, 2, 210.0f) == 2);
+    assert(computeDragReorderTargetIdx(slots, 2, 270.0f) == 2);
+
+    // Unpinned Y can move left past X (index 4), NEVER into pinned (index 3)!
+    assert(computeDragReorderTargetIdx(slots, 5, 350.0f) == 4);
+    assert(computeDragReorderTargetIdx(slots, 5, 100.0f) == 4);
+
+    std::printf("[PASS] testDragReorderBoundsAndSwaps\n");
+}
+
 int main() {
     testMaximizedIsNeverFullscreen();
     testAltTabOverFullscreenUnlocksDock();
@@ -230,6 +263,7 @@ int main() {
     testIgnoredShellWindowsAndUnreadyWindows();
     testFullscreenMetaPeekLogic();
     testMultiWindowScrollCyclingAndPreviewIgnored();
+    testDragReorderBoundsAndSwaps();
     std::printf("ALL WINDOW LOGIC TESTS PASSED!\n");
     return 0;
 }
