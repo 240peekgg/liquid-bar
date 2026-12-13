@@ -1,0 +1,15 @@
+build*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+build.ninja
+.ninja_deps
+.ninja_log
+generated/
+*.o
+*.spv.h
+*-client-protocol.h
+*-protocol.c
+*.log
+.DS_Store

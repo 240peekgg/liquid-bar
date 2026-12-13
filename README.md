@@ -1,1 +1,175 @@
-# liquid-bar
+# Liquid Bar
+
+Ультралёгкий **Liquid Glass** док-бар (`liquid-dock`) и демон уведомлений (`liquid-notify`) для **KDE Plasma 6 (KWin Wayland)** на чистом **C++20 / Wayland / Vulkan / PipeWire / Cairo**.
+
+Настоящее преломление стекла в реальном времени (2-pass linear-light Gaussian blur + оптический бевел + 7-полосная хроматическая дисперсия + римлайт) работает прямо на GPU через Vulkan — **поддерживает живые/видео-обои и движущиеся окна за стеклом**, потребляет **~0% CPU/GPU в простое** и **~14 MiB VRAM**, и выдаёт честные **240 Гц** с пружинной физикой и объёмосохраняющей «желейностью» в стиле iOS 26/27 Liquid Glass.
+
+---
+
+## Что входит в репозиторий
+
+1. **`liquid-dock`** (`dock/`) — Wayland `zwlr_layer_shell_v1` док-бар:
+   - **Живое стекло на Vulkan + PipeWire** (`zkde_screencast_unstable_v1`) с реалтайм-преломлением обоев и окон под доком.
+   - **Пружинная физика (`Spring1D`) + объёмосохраняющая желейность** (аналитический 2-го порядка осциллятор — идентичен на 60/144/240 Гц): выезд/скрытие дока, дыхание капсулы, увеличение иконок, мягкое нажатие, подскок запуска, инерционный тултип, контекстное меню.
+   - **Умная логика окон, Fullscreen и `Meta+D`**:
+     - Отличает развёрнутые (`Maximized`) окна от настоящего `Fullscreen` и borderless-игр.
+     - Корректно работает со сворачиванием/разворачиванием (`org_kde_plasma_window_set_minimized_geometry`), `Alt+Tab` поверх fullscreen и показом рабочего стола (`Meta+D`).
+   - **Показ дока поверх Fullscreen по клавише `Meta`**:
+     - Нажатие `Meta` в полноэкранной игре/приложении выдвигает док поверх (`LAYER_OVERLAY`), временно разблокирует захваченную мышью игру и показывает системный курсор — **не сворачивая и не скрывая игру**. Повторное `Meta`, `Esc` или клик мимо дока возвращает управление обратно в игру.
+   - **Многооконные приложения и живые превью-карточки**:
+     - Индикаторные точки показывают количество открытых окон приложения (1–3 точки).
+     - Наведение на иконку с 2+ окнами (через `550 мс`) открывает GPU-ускоренное Liquid Glass окно с живыми PipeWire-миниатюрами, кнопкой закрытия `×`, закрытием средней кнопкой мыши и плавным скроллом.
+     - Колёсико мыши над иконкой быстро переключает окна приложения по кругу.
+   - **Встроенный лаунчер приложений с поиском** (GPU-композитинг на 240 FPS, кнопки питания: Сон / Перезагрузка / Завершение работы, закрепление ПКМ).
+   - **Встроенное окно настроек** (ПКМ по доку -> *Настройки дока…*) с live-применением и hot-reload конфига `~/.config/liquid-dock/config.ini`.
+
+2. **`liquid-notify`** (`notify/`) — Wayland Liquid Glass демон уведомлений:
+   - Полная реализация D-Bus спецификации `org.freedesktop.Notifications` (перехватывает уведомления от Telegram, Discord, браузеров, системы и т.д.).
+   - Реалтайм Vulkan Liquid Glass карточки в правом нижнем углу (до 4 карточек одновременно) с иконками приложений, кликабельными action-кнопками и наследованием оптических настроек стекла из `~/.config/liquid-dock/config.ini`.
+
+> Отдельные часы на рабочий стол (`liquid-clock`) вынесены в отдельный репозиторий — `liquid-dock` и `liquid-notify` полностью независимы, но сохраняют совместимость с ними через shared memory и ignore-список окон.
+
+---
+
+## Требования
+
+- **KDE Plasma 6** на **Wayland** (`kwin_wayland` с поддержкой `zwlr_layer_shell_v1`, `org_kde_plasma_window_management`, `zkde_screencast_unstable_v1`)
+- **Vulkan**-совместимый GPU и драйвер (NVIDIA / AMD / Intel)
+- **PipeWire** (для захвата живого фона и миниатюр окон)
+- Инструменты сборки: `cmake >= 3.20`, C++20 компилятор (`g++` / `clang++`), `pkg-config`, `wayland-scanner`, `glslc` (`shaderc`), `ninja` (опционально)
+
+---
+
+## Установка зависимостей
+
+### Arch Linux / CachyOS / EndeavourOS
+```bash
+sudo pacman -S --needed base-devel cmake ninja pkgconf \
+  wayland wayland-protocols libxkbcommon \
+  vulkan-headers vulkan-icd-loader shaderc \
+  cairo pango librsvg glib2 pipewire
+```
+
+### Fedora
+```bash
+sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config \
+  wayland-devel wayland-protocols-devel libxkbcommon-devel \
+  vulkan-headers vulkan-loader-devel glslc \
+  cairo-devel pango-devel librsvg2-devel glib2-devel pipewire-devel
+```
+
+### Ubuntu / Debian (24.04+)
+```bash
+sudo apt install build-essential cmake ninja-build pkg-config \
+  libwayland-dev wayland-protocols libxkbcommon-dev \
+  libvulkan-dev glslc \
+  libcairo2-dev libpango1.0-dev librsvg2-dev libglib2.0-dev libpipewire-0.3-dev
+```
+
+---
+
+## Быстрая установка (рекомендуется)
+
+Скрипт соберёт `liquid-dock` и `liquid-notify`, прогонит юнит-тесты, установит бинарники в `~/.local/bin` и подключит автозапуск через `systemd --user` (без `sudo`):
+
+```bash
+git clone https://github.com/240peekgg/liquid-bar.git
+cd liquid-bar
+chmod +x scripts/*.sh
+./scripts/install.sh
+```
+
+> Убедитесь, что `~/.local/bin` добавлен в ваш `PATH` (обычно уже настроен в современных дистрибутивах).
+
+### Ручная сборка (если нужно собрать без установки сервисов)
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+
+# Запуск вручную:
+./build/dock/liquid-dock &
+./build/notify/liquid-notify &
+```
+
+---
+
+## Настройка KDE Plasma
+
+### 1. Скрыть или удалить стандартную нижнюю панель Plasma
+```bash
+./scripts/hide-plasma-panel.sh          # перевести панель Plasma в auto-hide
+./scripts/hide-plasma-panel.sh --remove # удалить нижнюю панель Plasma
+```
+
+Для быстрого переключения между `liquid-dock` и стандартной панелью Plasma можно использовать `./scripts/toggle-dock.sh`.
+
+### 2. Уведомления (`liquid-notify`)
+`liquid-notify` регистрируется на D-Bus шине как `org.freedesktop.Notifications`.
+Если штатный виджет уведомлений KDE Plasma перехватывает имя раньше:
+- Удалите виджет **«Уведомления» (Notifications)** из системного трея / панели Plasma **или** отключите всплывающие окна в *Параметры системы -> Уведомления*.
+- Перезапустите сервис:
+  ```bash
+  systemctl --user restart liquid-notify.service
+  ```
+- Проверка тестовым уведомлением:
+  ```bash
+  notify-send -i dialog-information "Liquid Bar" "Liquid Glass уведомления работают!"
+  ```
+
+---
+
+## Управление и фишки
+
+| Действие | Результат |
+| --- | --- |
+| **ЛКМ по иконке** | Запуск приложения / активация окна / сворачивание активного окна |
+| **СКМ по иконке** | Открыть новое окно приложения |
+| **ПКМ по иконке / доку** | Контекстное меню (Новое окно, Свернуть/Показать, Закрепить, Закрыть, Убить дерево процессов, Настройки дока) |
+| **Наведение на иконку с 2+ окнами (550 мс)** | Liquid Glass превью-карточки всех окон с живыми миниатюрами и кнопкой `×` |
+| **Колёсико мыши по иконке с 2+ окнами** | Быстрое переключение между окнами приложения |
+| **Клавиша `Meta` в полноэкранном приложении** | Выдвинуть док поверх Fullscreen и разблокировать курсор мыши без сворачивания игры (`Meta` / `Esc` / клик мимо — вернуть обратно) |
+| **Ручной вызов Fullscreen Peek (CLI / хоткей)** | `qdbus6 org.liquiddock.Dock /Dock org.liquiddock.Dock.ToggleFullscreenPeek` или `pkill -USR1 -x liquid-dock` |
+
+---
+
+## Управление сервисами и конфигом
+
+- **Конфигурация:** `~/.config/liquid-dock/config.ini` (подхватывается автоматически без перезапуска, редактируется также через графическое окно *ПКМ -> Настройки дока…*).
+- **Управление `systemd --user`:**
+  ```bash
+  systemctl --user status liquid-dock.service liquid-notify.service
+  systemctl --user restart liquid-dock.service liquid-notify.service
+  journalctl --user -u liquid-dock -u liquid-notify -f
+  ```
+
+---
+
+## Удаление
+
+```bash
+./scripts/uninstall.sh
+```
+Скрипт остановит и удалит `systemd --user` юниты и бинарники из `~/.local/bin`, сохранив ваш конфиг в `~/.config/liquid-dock/config.ini`.
+
+---
+
+## Структура проекта
+
+```text
+liquid-bar/
+├── CMakeLists.txt           # Корневая сборка dock + notify + tests
+├── common/
+│   └── glass_state.h        # Shared-memory структура оптических параметров стекла
+├── protocols/               # Wayland / KDE XML-протоколы
+├── dock/
+│   ├── CMakeLists.txt
+│   ├── shaders/             # Vulkan GLSL -> SPIR-V шейдеры (blur, glass, snow, ui)
+│   └── src/                 # liquid-dock (Wayland, Vulkan, PipeWire, пружины, превью, лаунчер, настройки)
+├── notify/
+│   ├── CMakeLists.txt
+│   └── src/main.cpp         # liquid-notify (org.freedesktop.Notifications + Vulkan Liquid Glass)
+├── systemd/                 # User-юниты liquid-dock.service и liquid-notify.service
+├── scripts/                 # install.sh, uninstall.sh, hide-plasma-panel.sh, toggle-dock.sh
+└── tests/                   # Юнит-тесты Spring1D/желейности и логики окон/fullscreen/Meta+D
+```
