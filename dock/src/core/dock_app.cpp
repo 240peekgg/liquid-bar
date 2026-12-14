@@ -459,7 +459,13 @@ void DockApp::onMetaTriggered() {
 
     if (m_fullscreenPeek) {
         exitFullscreenPeek(true);
-    } else if (m_fullscreenActive && !m_showingDesktop) {
+        return;
+    }
+    if (m_showingDesktop) return;
+
+    const bool hiddenByFullscreen = m_fullscreenActive && m_config.hide_on_fullscreen;
+    const bool hiddenByDodge = m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized);
+    if (hiddenByFullscreen || hiddenByDodge) {
         enterFullscreenPeek();
     }
 }

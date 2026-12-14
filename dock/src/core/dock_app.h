@@ -258,8 +258,9 @@ private:
     wl_cursor *m_defaultCursor = nullptr;
     wl_surface *m_cursorSurface = nullptr;
 
-    // Fullscreen Meta-key peek overlay shield (unlocks grabbed/locked game mouse without hiding game)
+    // Meta-key peek overlay shield (raises dock over fullscreen games & maximized/auto-hidden apps)
     bool m_fullscreenPeek = false;
+    bool m_peekForFullscreen = false;
     std::string m_fullscreenUuid;
     std::string m_peekFullscreenUuid;
     wl_surface *m_peekShieldSurface = nullptr;

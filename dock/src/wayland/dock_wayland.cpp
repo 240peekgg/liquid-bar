@@ -462,9 +462,12 @@ void DockApp::updateFullscreenState() {
 
     m_fullscreenUuid = occ.fullscreenUuid;
 
-    // If fullscreen ended (game closed, minimized, or user switched to another app), exit peek automatically
-    if (m_fullscreenPeek && !occ.fullscreenActive) {
-        m_fullscreenActive = false;
+    // If the occluding context ended (fullscreen exited, or maximized app restored/closed), exit peek automatically
+    const bool peekContextActive = m_peekForFullscreen
+        ? occ.fullscreenActive
+        : (occ.maximizedActive || m_config.auto_hide);
+    if (m_fullscreenPeek && !peekContextActive) {
+        m_fullscreenActive = occ.fullscreenActive;
         m_maximizedActive = occ.maximizedActive;
         exitFullscreenPeek(false);
         return;
@@ -516,7 +519,18 @@ void DockApp::enterFullscreenPeek() {
     if (m_fullscreenPeek || !m_compositor || !m_shm || !m_layerShell || !m_layerSurface) return;
 
     m_fullscreenPeek = true;
-    m_peekFullscreenUuid = m_fullscreenUuid;
+    m_peekForFullscreen = m_fullscreenActive && m_config.hide_on_fullscreen;
+    m_peekFullscreenUuid = m_peekForFullscreen ? m_fullscreenUuid : std::string{};
+    if (m_peekFullscreenUuid.empty()) {
+        for (const auto &[uuid, wp] : m_windows) {
+            if (!wp || !wp->ready) continue;
+            if ((wp->state & WinState::Active) &&
+                !(wp->state & (WinState::Minimized | WinState::SkipTaskbar))) {
+                m_peekFullscreenUuid = uuid;
+                break;
+            }
+        }
+    }
     disarmHideGraceTimer();
 
     // 1. Promote dock surface to OVERLAY layer so it renders smoothly ON TOP OF the fullscreen app
@@ -556,6 +570,7 @@ void DockApp::exitFullscreenPeek(bool refocusFullscreen) {
     if (!m_fullscreenPeek) return;
 
     m_fullscreenPeek = false;
+    m_peekForFullscreen = false;
     std::string targetUuid = std::move(m_peekFullscreenUuid);
     m_peekFullscreenUuid.clear();
 
