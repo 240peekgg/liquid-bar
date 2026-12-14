@@ -104,9 +104,9 @@ sudo apt install build-essential cmake ninja-build pkg-config \
 Скачай готовый архив из [GitHub Releases](https://github.com/240peekgg/liquid-bar/releases/latest) (x86_64, Arch / CachyOS, `glibc 2.44+` — для более старых дистрибутивов собери из исходников ниже):
 
 ```bash
-curl -LO https://github.com/240peekgg/liquid-bar/releases/latest/download/liquid-bar-v1.1.0-linux-x86_64.tar.gz
-tar -xzf liquid-bar-v1.1.0-linux-x86_64.tar.gz
-cd liquid-bar-v1.1.0-linux-x86_64
+curl -LO https://github.com/240peekgg/liquid-bar/releases/latest/download/liquid-bar-v1.1.1-linux-x86_64.tar.gz
+tar -xzf liquid-bar-v1.1.1-linux-x86_64.tar.gz
+cd liquid-bar-v1.1.1-linux-x86_64
 ./install-prebuilt.sh
 ```
 
