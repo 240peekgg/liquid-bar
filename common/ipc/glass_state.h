@@ -1,61 +1,65 @@
 #pragma once
-#include <cstdint>
-#include <cstring>
+
 #include <atomic>
-#include <string>
+#include <cstdint>
 #include <cstdlib>
-#include <unistd.h>
 #include <fcntl.h>
+#include <new>
+#include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace liquiddock {
 
 static constexpr uint32_t kGlassStateMagic = 0x4C47444B; // "LGDK"
 static constexpr uint32_t kGlassStateVersion = 1;
 
-// Shared memory layout between liquid-dock (writer) and kwin-effect-liquidglass (reader).
-// Fixed-size, lock-free seqlock (seq odd = writing, even = stable).
+// Shared memory layout between liquid-dock (writer) and external readers (e.g. liquid-clock / KWin).
+// Fixed-size, lock-free C++20 seqlock (seq odd = write in progress, even = stable snapshot).
 struct alignas(64) GlassSharedState {
-    uint32_t magic;
-    uint32_t version;
-    std::atomic<uint32_t> seq;
-    std::atomic<uint64_t> kwin_heartbeat; // incremented by KWin effect each painted frame
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    std::atomic<uint32_t> seq{0};
+    std::atomic<uint64_t> kwin_heartbeat{0}; // incremented by KWin effect each painted frame
 
-    // Pill rectangle in logical coordinates relative to the dock window's top-left (frameGeometry.topLeft()).
-    float pill_x;
-    float pill_y;
-    float pill_w;
-    float pill_h;
+    // Pill rectangle in logical coordinates relative to the dock window's top-left.
+    float pill_x = 0.0f;
+    float pill_y = 0.0f;
+    float pill_w = 0.0f;
+    float pill_h = 0.0f;
 
-    // Optional secondary tooltip pill (active when tooltip_a > 0.001)
-    float tooltip_x;
-    float tooltip_y;
-    float tooltip_w;
-    float tooltip_h;
-    float tooltip_radius;
-    float tooltip_alpha;
+    // Optional secondary tooltip pill (active when tooltip_alpha > 0.001)
+    float tooltip_x = 0.0f;
+    float tooltip_y = 0.0f;
+    float tooltip_w = 0.0f;
+    float tooltip_h = 0.0f;
+    float tooltip_radius = 0.0f;
+    float tooltip_alpha = 0.0f;
 
     // Optical parameters (matching almazium-ddnet glass.glsl)
-    float corner_radius;       // logical px (e.g. 22.0)
-    float bevel_width;         // logical px, range = OPTICS.z * EXTRA.w (e.g. 22.0)
-    float refraction_strength; // 0.0 .. 1.0 (maps to OPTICS.x * OPTICS.y / 21.0)
-    float blur_radius;         // 0.0 .. 26.0 (clickGuiGaussian radius)
-    float frost;               // 0.0 .. 1.0 (mix between sharp scene and linear blur)
-    float dispersion;          // 0.0 .. 1.0 (7-band spectral chromatic aberration)
-    float tint_r;              // 0.0 .. 1.0
-    float tint_g;              // 0.0 .. 1.0
-    float tint_b;              // 0.0 .. 1.0
-    float tint_a;              // 0.0 .. 1.0 (exponential transmission strength)
-    float rim_intensity;       // 0.0 .. 2.0 (directional rim light multiplier)
-    float opacity;             // 0.0 .. 1.0 (overall glass alpha, e.g. for auto-hide fade)
-    uint32_t enabled;          // 1 = render glass, 0 = skip
-    float clock_bg_r;          // wallpaper color sampled by dock for independent liquid-clock process
-    float clock_bg_g;
-    float clock_bg_b;
-    uint32_t clock_bg_valid;
-    uint32_t reserved;
+    float corner_radius = 22.0f;
+    float bevel_width = 24.0f;
+    float refraction_strength = 0.72f;
+    float blur_radius = 12.0f;
+    float frost = 0.65f;
+    float dispersion = 0.45f;
+    float tint_r = 0.90f;
+    float tint_g = 0.94f;
+    float tint_b = 1.00f;
+    float tint_a = 0.16f;
+    float rim_intensity = 1.0f;
+    float opacity = 1.0f;
+    uint32_t enabled = 1;
+    float clock_bg_r = 0.0f;
+    float clock_bg_g = 0.0f;
+    float clock_bg_b = 0.0f;
+    uint32_t clock_bg_valid = 0;
+    uint32_t reserved = 0;
 };
+
+static_assert(std::atomic<uint32_t>::is_always_lock_free, "Seqlock seq must be lock-free for cross-process SHM");
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "Heartbeat must be lock-free for cross-process SHM");
 
 inline std::string glassStatePath() {
     const char *xdg = std::getenv("XDG_RUNTIME_DIR");
@@ -76,7 +80,8 @@ inline GlassSharedState *mapGlassState(bool create) {
         ::close(fd);
         return nullptr;
     }
-    if (static_cast<size_t>(st.st_size) < sizeof(GlassSharedState)) {
+    const bool needsGrow = static_cast<size_t>(st.st_size) < sizeof(GlassSharedState);
+    if (needsGrow) {
         if (!create) {
             ::close(fd);
             return nullptr;
@@ -91,27 +96,17 @@ inline GlassSharedState *mapGlassState(bool create) {
     ::close(fd);
     if (ptr == MAP_FAILED) return nullptr;
 
-    auto *state = static_cast<GlassSharedState *>(ptr);
-    if (create && (state->magic != kGlassStateMagic || state->version != kGlassStateVersion)) {
-        std::memset(static_cast<void *>(state), 0, sizeof(GlassSharedState));
+    auto *existing = static_cast<GlassSharedState *>(ptr);
+    if (create && (needsGrow || existing->magic != kGlassStateMagic || existing->version != kGlassStateVersion)) {
+        // Construct via placement-new rather than std::memset over std::atomic (strict C++20 lifetime, zero UB).
+        auto *state = ::new (ptr) GlassSharedState{};
         state->magic = kGlassStateMagic;
         state->version = kGlassStateVersion;
-        state->corner_radius = 22.0f;
-        state->bevel_width = 24.0f;
-        state->refraction_strength = 0.72f;
-        state->blur_radius = 12.0f;
-        state->frost = 0.65f;
-        state->dispersion = 0.45f;
-        state->tint_r = 0.90f;
-        state->tint_g = 0.94f;
-        state->tint_b = 1.00f;
-        state->tint_a = 0.16f;
-        state->rim_intensity = 1.0f;
-        state->opacity = 1.0f;
-        state->enabled = 1;
+        std::atomic_thread_fence(std::memory_order_release);
         state->seq.store(2, std::memory_order_release);
+        return state;
     }
-    return state;
+    return existing;
 }
 
 inline void unmapGlassState(GlassSharedState *state) {
@@ -121,22 +116,23 @@ inline void unmapGlassState(GlassSharedState *state) {
 }
 
 struct GlassStateSnapshot {
-    float pill_x, pill_y, pill_w, pill_h;
-    float tooltip_x, tooltip_y, tooltip_w, tooltip_h, tooltip_radius, tooltip_alpha;
-    float corner_radius, bevel_width, refraction_strength, blur_radius;
-    float frost, dispersion;
-    float tint_r, tint_g, tint_b, tint_a;
-    float rim_intensity, opacity;
-    uint32_t enabled;
+    float pill_x = 0.0f, pill_y = 0.0f, pill_w = 0.0f, pill_h = 0.0f;
+    float tooltip_x = 0.0f, tooltip_y = 0.0f, tooltip_w = 0.0f, tooltip_h = 0.0f, tooltip_radius = 0.0f, tooltip_alpha = 0.0f;
+    float corner_radius = 22.0f, bevel_width = 24.0f, refraction_strength = 0.72f, blur_radius = 12.0f;
+    float frost = 0.65f, dispersion = 0.45f;
+    float tint_r = 0.90f, tint_g = 0.94f, tint_b = 1.00f, tint_a = 0.16f;
+    float rim_intensity = 1.0f, opacity = 1.0f;
+    uint32_t enabled = 1;
 };
 
 inline bool readGlassSnapshot(const GlassSharedState *state, GlassStateSnapshot &out) {
-    if (!state || state->magic != kGlassStateMagic || state->version != kGlassStateVersion) {
-        return false;
-    }
-    for (int tries = 0; tries < 4; ++tries) {
+    if (!state) return false;
+    for (int tries = 0; tries < 8; ++tries) {
         uint32_t s1 = state->seq.load(std::memory_order_acquire);
-        if (s1 & 1u) continue;
+        if (s1 == 0 || (s1 & 1u)) continue;
+        if (state->magic != kGlassStateMagic || state->version != kGlassStateVersion) {
+            return false;
+        }
         out.pill_x = state->pill_x;
         out.pill_y = state->pill_y;
         out.pill_w = state->pill_w;
@@ -160,6 +156,8 @@ inline bool readGlassSnapshot(const GlassSharedState *state, GlassStateSnapshot 
         out.rim_intensity = state->rim_intensity;
         out.opacity = state->opacity;
         out.enabled = state->enabled;
+
+        // Prevent any payload read above from being reordered after the second sequence load.
         std::atomic_thread_fence(std::memory_order_acquire);
         uint32_t s2 = state->seq.load(std::memory_order_relaxed);
         if (s1 == s2) return true;
@@ -171,7 +169,11 @@ inline void writeGlassSnapshot(GlassSharedState *state, const GlassStateSnapshot
     if (!state) return;
     uint32_t s = state->seq.load(std::memory_order_relaxed);
     if (s & 1u) ++s;
-    state->seq.store(s + 1, std::memory_order_release);
+
+    // Publish odd sequence number and fence BEFORE writing any payload fields so readers
+    // never observe a partially-updated snapshot with an old even sequence number.
+    state->seq.store(s + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
 
     state->pill_x = in.pill_x;
     state->pill_y = in.pill_y;
@@ -197,6 +199,7 @@ inline void writeGlassSnapshot(GlassSharedState *state, const GlassStateSnapshot
     state->opacity = in.opacity;
     state->enabled = in.enabled;
 
+    // Release store ensures all payload writes become visible before the even sequence number.
     state->seq.store(s + 2, std::memory_order_release);
 }
 

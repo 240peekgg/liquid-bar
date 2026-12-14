@@ -178,6 +178,7 @@ DockConfig loadConfig() {
         std::string val = trim(line.substr(eq + 1));
 
         if (key == "position") cfg.position = stringToPosition(val);
+        else if (key == "output_name") cfg.output_name = val;
         else if (key == "icon_size") cfg.icon_size = std::clamp(parseFloat(val, 46.0f), 28.0f, 88.0f);
         else if (key == "icon_spacing") cfg.icon_spacing = std::clamp(parseFloat(val, 9.0f), 2.0f, 28.0f);
         else if (key == "padding_x") cfg.padding_x = std::clamp(parseFloat(val, 12.0f), 4.0f, 36.0f);
@@ -256,6 +257,9 @@ bool saveConfig(const DockConfig &cfg) {
     out << "# Liquid Dock configuration\n\n";
     out << "[dock]\n";
     out << "position = " << positionToString(cfg.position) << "\n";
+    if (!cfg.output_name.empty()) {
+        out << "output_name = " << cfg.output_name << "\n";
+    }
     out << "icon_size = " << cfg.icon_size << "\n";
     out << "icon_spacing = " << cfg.icon_spacing << "\n";
     out << "padding_x = " << cfg.padding_x << "\n";

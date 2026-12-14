@@ -8,6 +8,7 @@
 #include "glass_renderer.h"
 #include "glass_state.h"
 #include "launcher_ui.h"
+#include "monitor_info.h"
 #include "settings_ui.h"
 #include "shm_buffer.h"
 #include "window_preview.h"
@@ -96,10 +97,22 @@ public:
     bool init();
     int run();
     void stop() { m_running = false; }
+    void setOutputOverride(const std::string &output) { m_outputOverride = output; }
     void signalMetaToggle(); // async-signal-safe (writes to eventfd)
 
+    struct BoundOutput {
+        DockApp *owner = nullptr;
+        MonitorInfo info{};
+    };
+
     void onRegistryGlobal(uint32_t name, const char *interface, uint32_t version);
-    void onOutputMode(int width, int height, int refreshMhz);
+    void onRegistryGlobalRemove(uint32_t name);
+    void onOutputGeometry(BoundOutput *out, int x, int y);
+    void onOutputMode(BoundOutput *out, int width, int height, int refreshMhz);
+    void onOutputScale(BoundOutput *out, int scale);
+    void onOutputName(BoundOutput *out, const char *name);
+    void onOutputDescription(BoundOutput *out, const char *desc);
+    void onOutputDone(BoundOutput *out);
     void onLayerConfigure(uint32_t serial, uint32_t width, uint32_t height);
     void onLayerClosed();
     void onPeekShieldConfigure(uint32_t serial, uint32_t width, uint32_t height);
@@ -158,6 +171,7 @@ private:
     void updatePeekShieldInputRegion();
     void syncPeekShieldKeyboard();
     void createLayerSurface();
+    void selectActiveMonitor(bool allowRecreate);
     void reconfigureLayerSurface(bool force = false);
     void updateCaptureGeometry();
     void updateBackdropOverlayWindow();
@@ -170,10 +184,15 @@ private:
     bool updateInputRegion();
     GlassStateSnapshot buildGlassSnapshot() const;
     void syncGlassState(const GlassStateSnapshot &snap);
+    void renderFallbackPill(cairo_t *cr, float visAlpha);
+    void renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha);
+    void renderTooltip(cairo_t *cr, float visAlpha, bool drawFallbackPill);
+    void renderContextMenu(cairo_t *cr, float visAlpha, bool drawFallbackPill);
     void renderUiToCairo(bool drawFallbackPill);
     void render();
     void requestFrame(bool commit = true);
     void wakeRender();
+    void bindWaylandRegistry();
 
     int findItemIndexById(const std::string &id) const;
     void handleDockClick(int itemIdx, uint32_t button);
@@ -220,7 +239,13 @@ private:
     xkb_context *m_xkbCtx = nullptr;
     xkb_keymap *m_xkbKeymap = nullptr;
     xkb_state *m_xkbState = nullptr;
-    wl_output *m_output = nullptr;
+    std::vector<std::unique_ptr<BoundOutput>> m_monitors;
+    int m_activeMonitorIdx = -1;
+    std::string m_outputOverride;
+    std::string m_outputName;
+    int m_outputX = 0;
+    int m_outputY = 0;
+    wl_output *m_output = nullptr; // non-owning pointer to active m_monitors[i]->info.output
     zwlr_layer_shell_v1 *m_layerShell = nullptr;
     uint32_t m_layerShellVersion = 0;
     xdg_wm_base *m_xdgWmBase = nullptr;

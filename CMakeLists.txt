@@ -4,8 +4,11 @@ project(liquid-bar LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(BUILD_TESTING "Build unit tests for dock animations and window logic" ON)
+option(BUILD_TESTING "Build unit tests for animations, window logic, seqlock, and multi-monitor" ON)
 
+find_package(PkgConfig REQUIRED)
+
+add_subdirectory(common)
 add_subdirectory(dock)
 add_subdirectory(notify)
 
@@ -13,12 +16,23 @@ if(BUILD_TESTING)
     enable_testing()
 
     add_executable(test_animations tests/test_animations.cpp)
-    target_include_directories(test_animations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dock/src")
+    target_include_directories(test_animations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/math")
     target_compile_options(test_animations PRIVATE -O2 -UNDEBUG -Wall -Wextra)
     add_test(NAME test_animations COMMAND test_animations)
 
     add_executable(test_window_logic tests/test_window_logic.cpp)
-    target_include_directories(test_window_logic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dock/src")
+    target_include_directories(test_window_logic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dock/src/core")
     target_compile_options(test_window_logic PRIVATE -O2 -UNDEBUG -Wall -Wextra)
     add_test(NAME test_window_logic COMMAND test_window_logic)
+
+    add_executable(test_glass_state tests/test_glass_state.cpp)
+    target_include_directories(test_glass_state PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/ipc")
+    target_link_libraries(test_glass_state PRIVATE pthread)
+    target_compile_options(test_glass_state PRIVATE -O2 -UNDEBUG -Wall -Wextra)
+    add_test(NAME test_glass_state COMMAND test_glass_state)
+
+    add_executable(test_monitor_selection tests/test_monitor_selection.cpp)
+    target_include_directories(test_monitor_selection PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/platform")
+    target_compile_options(test_monitor_selection PRIVATE -O2 -UNDEBUG -Wall -Wextra)
+    add_test(NAME test_monitor_selection COMMAND test_monitor_selection)
 endif()

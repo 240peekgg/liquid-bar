@@ -38,7 +38,9 @@ public:
     BackdropCapture();
     ~BackdropCapture();
 
-    bool init(zkde_screencast_unstable_v1 *screencast, int screenW, int screenH, int maxFps = 24);
+    bool init(zkde_screencast_unstable_v1 *screencast, int screenW, int screenH, int maxFps = 24,
+              const std::string &outputName = {}, int outputX = 0, int outputY = 0);
+    void setMonitor(const std::string &outputName, int outputX, int outputY, int screenW, int screenH);
     void shutdown();
 
     void setMaxFps(int fps);
@@ -103,8 +105,11 @@ private:
     bool m_pwInited = false;
     int m_notifyFd = -1;
 
+    int m_outputX = 0;
+    int m_outputY = 0;
     int m_screenW = 2560;
     int m_screenH = 1440;
+    std::string m_outputName;
     std::atomic<int> m_maxFps{24};
     std::atomic<bool> m_dockPaused{false};
     std::atomic<bool> m_desktopNeedsReconnect{false};

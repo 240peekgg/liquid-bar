@@ -5,13 +5,15 @@
 #include <spa/param/video/format-utils.h>
 #include <spa/pod/builder.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <iostream>
+#include <sstream>
 
 namespace liquiddock {
 
@@ -71,50 +73,127 @@ BackdropCapture::~BackdropCapture() {
 
 std::string BackdropCapture::findDesktopWindowUuid() {
     GError *err = nullptr;
+    GMainContext *ctx = g_main_context_new();
+    g_main_context_push_thread_default(ctx);
+
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
     if (err) { g_error_free(err); err = nullptr; }
-    if (!bus) return {};
-
-    int seq = ++m_probeSeq;
-    char scriptPath[128];
-    std::snprintf(scriptPath, sizeof(scriptPath), "/tmp/liquid-dock-find-desktop-%d-%d.js", getpid(), seq);
-    char pluginName[96];
-    std::snprintf(pluginName, sizeof(pluginName), "liquid_dock_desk_%d_%d", getpid(), seq);
-    char tag[64];
-    std::snprintf(tag, sizeof(tag), "LD_DESK_%d_%d=", getpid(), seq);
-
-    {
-        std::ofstream f(scriptPath);
-        f << "for (var w of workspace.windowList()) {\n"
-          << "  if (w.desktopWindow && String(w.resourceClass).toLowerCase().indexOf('plasmashell') >= 0) {\n"
-          << "    print('" << tag << "' + w.internalId + '|' + w.x + ',' + w.y + ',' + w.width + ',' + w.height);\n"
-          << "  }\n"
-          << "}\n";
+    if (!bus) {
+        g_main_context_pop_thread_default(ctx);
+        g_main_context_unref(ctx);
+        return {};
     }
 
-    GVariant *res = g_dbus_connection_call_sync(
-        bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
-        "loadScript", g_variant_new("(ss)", scriptPath, pluginName),
-        G_VARIANT_TYPE("(i)"), G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &err);
+    const char *uniqueName = g_dbus_connection_get_unique_name(bus);
+    if (!uniqueName || !uniqueName[0]) {
+        g_object_unref(bus);
+        g_main_context_pop_thread_default(ctx);
+        g_main_context_unref(ctx);
+        return {};
+    }
+
+    struct ProbeReply {
+        bool received = false;
+        std::string payload;
+    } reply{};
+
+    static constexpr const char *kProbeXml =
+        "<node>"
+        "  <interface name='com.liquidbar.DesktopProbe'>"
+        "    <method name='Report'>"
+        "      <arg type='s' name='payload' direction='in'/>"
+        "    </method>"
+        "  </interface>"
+        "</node>";
+
+    GDBusNodeInfo *introspection = g_dbus_node_info_new_for_xml(kProbeXml, &err);
+    if (err) { g_error_free(err); err = nullptr; }
+    if (!introspection) {
+        g_object_unref(bus);
+        g_main_context_pop_thread_default(ctx);
+        g_main_context_unref(ctx);
+        return {};
+    }
+
+    int seq = ++m_probeSeq;
+    char objPath[96];
+    std::snprintf(objPath, sizeof(objPath), "/com/liquidbar/DesktopProbe_%d_%d", getpid(), seq);
+    char pluginName[96];
+    std::snprintf(pluginName, sizeof(pluginName), "liquid_dock_desk_%d_%d", getpid(), seq);
+
+    static const GDBusInterfaceVTable kVTable = {
+        .method_call = [](GDBusConnection *, const gchar *, const gchar *, const gchar *,
+                          const gchar *methodName, GVariant *params,
+                          GDBusMethodInvocation *invocation, gpointer userData) {
+            auto *rep = static_cast<ProbeReply *>(userData);
+            if (std::strcmp(methodName, "Report") == 0) {
+                const char *text = nullptr;
+                g_variant_get(params, "(&s)", &text);
+                if (text) rep->payload = text;
+                rep->received = true;
+            }
+            g_dbus_method_invocation_return_value(invocation, nullptr);
+        },
+        .get_property = nullptr,
+        .set_property = nullptr,
+        .padding = {nullptr}
+    };
+
+    guint regId = g_dbus_connection_register_object(
+        bus, objPath, introspection->interfaces[0], &kVTable, &reply, nullptr, &err);
     if (err) { g_error_free(err); err = nullptr; }
 
+    // Write KWin probe script into an anonymous RAM-only memfd (zero /tmp files, zero journalctl!)
+    std::ostringstream js;
+    js << "var out = [];\n"
+       << "for (var w of workspace.windowList()) {\n"
+       << "  if (w.desktopWindow && String(w.resourceClass).toLowerCase().indexOf('plasmashell') >= 0) {\n"
+       << "    var oname = (w.output && w.output.name) ? String(w.output.name) : '';\n"
+       << "    out.push(w.internalId + '|' + w.x + ',' + w.y + ',' + w.width + ',' + w.height + '|' + oname);\n"
+       << "  }\n"
+       << "}\n"
+       << "callDBus('" << uniqueName << "', '" << objPath
+       << "', 'com.liquidbar.DesktopProbe', 'Report', out.join('\\n'));\n";
+    const std::string jsStr = js.str();
+
+    int memFd = memfd_create("liquid-desktop-probe", MFD_CLOEXEC);
     int sid = -1;
-    if (res) {
-        g_variant_get(res, "(i)", &sid);
-        g_variant_unref(res);
+    if (regId > 0 && memFd >= 0) {
+        ssize_t wr = write(memFd, jsStr.data(), jsStr.size());
+        (void)wr;
+        lseek(memFd, 0, SEEK_SET);
+        char memPath[96];
+        std::snprintf(memPath, sizeof(memPath), "/proc/%d/fd/%d", getpid(), memFd);
+
+        GVariant *res = g_dbus_connection_call_sync(
+            bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+            "loadScript", g_variant_new("(ss)", memPath, pluginName),
+            G_VARIANT_TYPE("(i)"), G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &err);
+        if (err) { g_error_free(err); err = nullptr; }
+        if (res) {
+            g_variant_get(res, "(i)", &sid);
+            g_variant_unref(res);
+        }
     }
 
     if (sid >= 0) {
-        char objPath[64];
-        std::snprintf(objPath, sizeof(objPath), "/Scripting/Script%d", sid);
+        char scriptObj[64];
+        std::snprintf(scriptObj, sizeof(scriptObj), "/Scripting/Script%d", sid);
         GVariant *r1 = g_dbus_connection_call_sync(
-            bus, "org.kde.KWin", objPath, "org.kde.kwin.Script",
+            bus, "org.kde.KWin", scriptObj, "org.kde.kwin.Script",
             "run", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &err);
         if (err) { g_error_free(err); err = nullptr; }
         if (r1) g_variant_unref(r1);
 
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (!reply.received && std::chrono::steady_clock::now() < deadline) {
+            if (!g_main_context_iteration(ctx, FALSE)) {
+                usleep(2000);
+            }
+        }
+
         GVariant *r2 = g_dbus_connection_call_sync(
-            bus, "org.kde.KWin", objPath, "org.kde.kwin.Script",
+            bus, "org.kde.KWin", scriptObj, "org.kde.kwin.Script",
             "stop", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &err);
         if (err) { g_error_free(err); err = nullptr; }
         if (r2) g_variant_unref(r2);
@@ -127,36 +206,82 @@ std::string BackdropCapture::findDesktopWindowUuid() {
         if (r3) g_variant_unref(r3);
     }
 
-    unlink(scriptPath);
+    if (memFd >= 0) close(memFd);
+    if (regId > 0) g_dbus_connection_unregister_object(bus, regId);
+    g_dbus_node_info_unref(introspection);
     g_object_unref(bus);
+    g_main_context_pop_thread_default(ctx);
+    g_main_context_unref(ctx);
 
-    std::string uuid;
-    // Filter strictly to kwin_wayland so boot-time log volume from other apps never hides our tag
-    FILE *fp = popen("journalctl --user _COMM=kwin_wayland -n 60 --no-pager 2>/dev/null", "r");
-    if (fp) {
-        char line[1024];
-        while (std::fgets(line, sizeof(line), fp)) {
-            char *p = std::strstr(line, tag);
-            if (p) {
-                p += std::strlen(tag);
-                char *bar = std::strchr(p, '|');
-                if (bar) {
-                    uuid.assign(p, bar - p);
-                    int gx = 0, gy = 0, gw = 0, gh = 0;
-                    if (std::sscanf(bar + 1, "%d,%d,%d,%d", &gx, &gy, &gw, &gh) == 4 && gw > 0 && gh > 0) {
-                        m_screenW = gw;
-                        m_screenH = gh;
-                    }
-                }
+    if (!reply.received || reply.payload.empty()) return {};
+
+    // Parse all desktop windows across monitors and pick the best match for m_outputName / (m_outputX, m_outputY)
+    struct DesktopCandidate {
+        std::string uuid;
+        int x = 0, y = 0, w = 0, h = 0;
+        std::string outputName;
+    };
+    std::vector<DesktopCandidate> candidates;
+    std::istringstream iss(reply.payload);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t b1 = line.find('|');
+        if (b1 == std::string::npos) continue;
+        size_t b2 = line.find('|', b1 + 1);
+        DesktopCandidate c;
+        c.uuid = line.substr(0, b1);
+        std::string geoStr = (b2 == std::string::npos) ? line.substr(b1 + 1) : line.substr(b1 + 1, b2 - b1 - 1);
+        if (b2 != std::string::npos) c.outputName = line.substr(b2 + 1);
+        std::sscanf(geoStr.c_str(), "%d,%d,%d,%d", &c.x, &c.y, &c.w, &c.h);
+        if (!c.uuid.empty()) candidates.push_back(std::move(c));
+    }
+    if (candidates.empty()) return {};
+
+    auto ieq = [](const std::string &a, const std::string &b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                std::tolower(static_cast<unsigned char>(b[i]))) return false;
+        }
+        return true;
+    };
+
+    const DesktopCandidate *best = &candidates[0];
+    bool matchedName = false;
+    if (!m_outputName.empty()) {
+        for (const auto &c : candidates) {
+            if (!c.outputName.empty() && ieq(c.outputName, m_outputName)) {
+                best = &c;
+                matchedName = true;
+                break;
             }
         }
-        pclose(fp);
     }
-    return uuid;
+    if (!matchedName) {
+        for (const auto &c : candidates) {
+            if (std::abs(c.x - m_outputX) <= 4 && std::abs(c.y - m_outputY) <= 4) {
+                best = &c;
+                break;
+            }
+        }
+    }
+
+    if (best->w > 0 && best->h > 0) {
+        m_outputX = best->x;
+        m_outputY = best->y;
+        m_screenW = best->w;
+        m_screenH = best->h;
+    }
+    return best->uuid;
 }
 
-bool BackdropCapture::init(zkde_screencast_unstable_v1 *screencast, int screenW, int screenH, int maxFps) {
+bool BackdropCapture::init(zkde_screencast_unstable_v1 *screencast, int screenW, int screenH, int maxFps,
+                           const std::string &outputName, int outputX, int outputY) {
     m_screencast = screencast;
+    m_outputName = outputName;
+    m_outputX = outputX;
+    m_outputY = outputY;
     if (screenW > 0) m_screenW = screenW;
     if (screenH > 0) m_screenH = screenH;
     m_maxFps.store(std::clamp(maxFps, 10, 360), std::memory_order_relaxed);
@@ -177,12 +302,27 @@ bool BackdropCapture::init(zkde_screencast_unstable_v1 *screencast, int screenW,
     m_desktopUuid = findDesktopWindowUuid();
     if (!m_desktopUuid.empty()) {
         std::cerr << "[liquid-dock] Desktop wallpaper UUID=" << m_desktopUuid
-                  << " (" << m_screenW << "x" << m_screenH << ")\n";
-        startStream(m_desktopSlot, m_desktopUuid, RectI{0, 0, m_screenW, m_screenH});
+                  << " (" << m_screenW << "x" << m_screenH << "+" << m_outputX << "+" << m_outputY
+                  << (m_outputName.empty() ? "" : (" " + m_outputName)) << ")\n";
+        startStream(m_desktopSlot, m_desktopUuid, RectI{m_outputX, m_outputY, m_screenW, m_screenH});
     } else {
         m_desktopNeedsReconnect.store(true, std::memory_order_relaxed);
     }
     return true;
+}
+
+void BackdropCapture::setMonitor(const std::string &outputName, int outputX, int outputY, int screenW, int screenH) {
+    bool changed = (m_outputName != outputName || m_outputX != outputX || m_outputY != outputY ||
+                    (screenW > 0 && m_screenW != screenW) || (screenH > 0 && m_screenH != screenH));
+    m_outputName = outputName;
+    m_outputX = outputX;
+    m_outputY = outputY;
+    if (screenW > 0) m_screenW = screenW;
+    if (screenH > 0) m_screenH = screenH;
+    if (changed && m_screencast && m_pwLoop) {
+        m_desktopNeedsReconnect.store(true, std::memory_order_relaxed);
+        ensureDesktopStream();
+    }
 }
 
 bool BackdropCapture::hasDesktopStream() const {
@@ -206,8 +346,8 @@ void BackdropCapture::ensureDesktopStream() {
     m_desktopUuid = uuid;
     m_desktopNeedsReconnect.store(false, std::memory_order_relaxed);
     std::cerr << "[liquid-dock] Re-acquired desktop wallpaper UUID=" << m_desktopUuid
-              << " (" << m_screenW << "x" << m_screenH << ")\n";
-    startStream(m_desktopSlot, m_desktopUuid, RectI{0, 0, m_screenW, m_screenH});
+              << " (" << m_screenW << "x" << m_screenH << "+" << m_outputX << "+" << m_outputY << ")\n";
+    startStream(m_desktopSlot, m_desktopUuid, RectI{m_outputX, m_outputY, m_screenW, m_screenH});
 }
 
 void BackdropCapture::shutdown() {
@@ -719,7 +859,8 @@ void BackdropCapture::sampleClockColorFromRawLocked() {
     int fh = m_desktopSlot.rawH;
     if (fw <= 0 || fh <= 0 || m_desktopSlot.rawRgba.empty()) return;
 
-    const RectI cr = m_clockSampleRect;
+    const RectI cr{m_clockSampleRect.x - m_outputX, m_clockSampleRect.y - m_outputY,
+                   m_clockSampleRect.w, m_clockSampleRect.h};
     const int sw = std::max(1, m_screenW);
     const int sh = std::max(1, m_screenH);
     int x0 = std::clamp(static_cast<int>((static_cast<long long>(cr.x) * fw) / sw), 0, fw - 1);
@@ -753,7 +894,8 @@ void BackdropCapture::sampleClockColorFromRawLocked() {
 void BackdropCapture::recropDesktopFromRawLocked() {
     int fw = m_desktopSlot.rawW;
     int fh = m_desktopSlot.rawH;
-    const RectI cap = m_captureRect;
+    const RectI cap{m_captureRect.x - m_outputX, m_captureRect.y - m_outputY,
+                    m_captureRect.w, m_captureRect.h};
     if (fw <= 0 || fh <= 0 || cap.w <= 0 || cap.h <= 0 || m_desktopSlot.rawRgba.empty()) {
         return;
     }
@@ -805,7 +947,8 @@ void BackdropCapture::recropDesktopFromRawLocked() {
 void BackdropCapture::recropLauncherDesktopFromRawLocked() {
     int fw = m_desktopSlot.rawW;
     int fh = m_desktopSlot.rawH;
-    const RectI lr = m_launcherRect;
+    const RectI lr{m_launcherRect.x - m_outputX, m_launcherRect.y - m_outputY,
+                   m_launcherRect.w, m_launcherRect.h};
     if (fw <= 0 || fh <= 0 || lr.w <= 0 || lr.h <= 0 || m_desktopSlot.rawRgba.empty()) {
         return;
     }

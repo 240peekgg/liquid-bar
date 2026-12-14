@@ -1,4 +1,4 @@
-#include "../dock/src/dock_window_logic.h"
+#include "dock_window_logic.h"
 
 #include <cassert>
 #include <cstdio>

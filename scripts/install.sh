@@ -27,6 +27,9 @@ install -Dm644 "$ROOT_DIR/systemd/liquid-dock.service" "$SYSTEMD_DIR/liquid-dock
 install -Dm644 "$ROOT_DIR/systemd/liquid-notify.service" "$SYSTEMD_DIR/liquid-notify.service"
 
 if command -v systemctl >/dev/null 2>&1; then
+    # Remove any legacy XDG autostart duplicate so systemd --user is the sole owner
+    rm -f "$HOME/.config/autostart/liquid-dock.desktop" "$HOME/.config/autostart/liquid-notify.desktop"
+    systemctl --user stop 'app-liquid\x2ddock@autostart.service' 2>/dev/null || true
     systemctl --user daemon-reload
     systemctl --user enable --now liquid-dock.service
     systemctl --user enable --now liquid-notify.service

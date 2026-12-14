@@ -181,6 +181,9 @@ ctest --test-dir build --output-on-failure
 ## Управление сервисами и конфигом
 
 - **Конфигурация:** `~/.config/liquid-dock/config.ini` (подхватывается автоматически без перезапуска, редактируется также через графическое окно *ПКМ -> Настройки дока…*).
+- **Выбор монитора (Multi-Monitor):**
+  - В `~/.config/liquid-dock/config.ini` (секция `[dock]`): `output_name = DP-2` (или индекс `0`, `1`; пустое значение = автоматический выбор основного монитора).
+  - Или через CLI / переменные окружения: `liquid-dock --output DP-2` (`LIQUID_DOCK_OUTPUT=DP-2`), `liquid-notify --output DP-2` (`LIQUID_NOTIFY_OUTPUT=DP-2`).
 - **Управление `systemd --user`:**
   ```bash
   systemctl --user status liquid-dock.service liquid-notify.service
@@ -203,18 +206,33 @@ ctest --test-dir build --output-on-failure
 
 ```text
 liquid-bar/
-├── CMakeLists.txt           # Корневая сборка dock + notify + tests
-├── common/
-│   └── glass_state.h        # Shared-memory структура оптических параметров стекла
-├── protocols/               # Wayland / KDE XML-протоколы
+├── CMakeLists.txt                   # Корневая сборка liquid_common + dock + notify + 4 юнит-теста
+├── protocols/                       # Wayland / KDE XML-протоколы (генерируются один раз в common)
+├── shaders/                         # Общие Vulkan GLSL -> SPIR-V шейдеры (blur, glass, snow, ui)
+├── common/                          # Общая статическая библиотека libliquid_common
+│   ├── CMakeLists.txt
+│   ├── math/dock_anim.h             # Аналитические пружины Spring1D, объёмосохраняющая желейность
+│   ├── ipc/glass_state.h            # Потокобезопасный C++20 seqlock (placement-new + memory fences)
+│   ├── config/                      # Парсер и сохранение config.ini
+│   ├── platform/                    # PipeWire backdrop (memfd + D-Bus RPC, без /tmp и journalctl), multi-monitor wl_output, .desktop-парсер, SHM
+│   └── render/                      # Vulkan Liquid Glass рендерер (glass_renderer)
 ├── dock/
-│   ├── CMakeLists.txt
-│   ├── shaders/             # Vulkan GLSL -> SPIR-V шейдеры (blur, glass, snow, ui)
-│   └── src/                 # liquid-dock (Wayland, Vulkan, PipeWire, пружины, превью, лаунчер, настройки)
+│   ├── CMakeLists.txt               # Линкует liquid_common без повторной компиляции
+│   └── src/
+│       ├── main.cpp                 # Точка входа (--settings, --output)
+│       ├── core/                    # DockApp lifecycle, poll loop, чистая логика окон (dock_window_logic.h)
+│       ├── wayland/                 # Wayland registry, multi-monitor wl_output, layer-shell, Plasma windows
+│       ├── input/                   # Мышь, клавиатура, drag-to-reorder, контекстное меню, курсор
+│       ├── render/                  # Layout/анимации (dock_layout.cpp) и декомпозированный Cairo/Vulkan рендер
+│       └── ui/                      # Лаунчер приложений, окно настроек, живые превью окон
 ├── notify/
-│   ├── CMakeLists.txt
-│   └── src/main.cpp         # liquid-notify (org.freedesktop.Notifications + Vulkan Liquid Glass)
-├── systemd/                 # User-юниты liquid-dock.service и liquid-notify.service
-├── scripts/                 # install.sh, uninstall.sh, hide-plasma-panel.sh, toggle-dock.sh
-└── tests/                   # Юнит-тесты Spring1D/желейности и логики окон/fullscreen/Meta+D
+│   ├── CMakeLists.txt               # Линкует liquid_common без повторной компиляции
+│   └── src/
+│       ├── main.cpp                 # Точка входа (--output)
+│       ├── core/                    # Типы, Wayland multi-monitor lifecycle, события мыши
+│       ├── dbus/                    # D-Bus сервер org.freedesktop.Notifications
+│       └── render/                  # Вёрстка карточек, анимации и Liquid Glass рендер
+├── systemd/                         # User-юниты liquid-dock.service и liquid-notify.service
+├── scripts/                         # install.sh, uninstall.sh, hide-plasma-panel.sh, toggle-dock.sh (с бэкапом Plasma и systemd)
+└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection
 ```

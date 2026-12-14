@@ -1,4 +1,4 @@
-#include "../dock/src/dock_anim.h"
+#include "dock_anim.h"
 
 #include <cassert>
 #include <cmath>
