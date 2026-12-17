@@ -284,15 +284,9 @@ void DockApp::selectActiveMonitor(bool allowRecreate) {
     }
 
     if (allowRecreate && outputChanged && m_layerSurface && m_surface) {
-        // Re-bind layer surface onto the newly selected wl_output
-        zwlr_layer_surface_v1_destroy(m_layerSurface);
-        m_layerSurface = zwlr_layer_shell_v1_get_layer_surface(
-            m_layerShell, m_surface, m_output, ZWLR_LAYER_SHELL_V1_LAYER_TOP, "dock");
-        zwlr_layer_surface_v1_add_listener(m_layerSurface, &kLayerSurfaceListener, this);
-        zwlr_layer_surface_v1_set_keyboard_interactivity(
-            m_layerSurface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-        zwlr_layer_surface_v1_set_exclusive_zone(m_layerSurface, 0);
-        reconfigureLayerSurface(true);
+        // A layer role cannot be assigned to an already buffered Vulkan surface.
+        requestRestart();
+        return;
     }
 
     if (outputChanged || geoChanged) {
@@ -833,15 +827,17 @@ void DockApp::updateBackdropOverlayWindow() {
         }
     }
 
-    if (m_showingDesktop) {
+    // Keep game surfaces out of PipeWire, including during a temporary Meta peek.
+    if (m_showingDesktop || (m_fullscreenActive && m_config.hide_on_fullscreen)) {
         m_backdrop.setOverlayWindows({});
         return;
     }
 
     auto isEligible = [&](const ManagedWindow &w) -> bool {
-        if (!w.ready) return false;
-        if (w.state & WinState::Minimized) return false;
-        if (isIgnoredDockWindow(w.toLogicInfo())) return false;
+        auto info = w.toLogicInfo();
+        info.x -= m_outputX;
+        info.y -= m_outputY;
+        if (!canCaptureBackdrop(info, m_config.hide_on_fullscreen, m_screenW, m_screenH)) return false;
         return intersects(w.geo, checkRect);
     };
 
@@ -949,7 +945,8 @@ void DockApp::onLayerConfigure(uint32_t serial, uint32_t width, uint32_t height)
 }
 
 void DockApp::onLayerClosed() {
-    m_running = false;
+    m_configured = false;
+    requestRestart();
 }
 
 

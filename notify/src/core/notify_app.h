@@ -9,6 +9,7 @@ public:
     bool init();
     int run();
     void stop() { m_running = false; }
+    void requestRestart() { m_restart = true; stop(); }
     void setOutputOverride(const std::string &output) { m_outputOverride = output; }
 
     struct BoundOutput {
@@ -62,6 +63,7 @@ private:
     void scheduleRender();
     void renderNow();
 
+    bool m_restart = false;
     std::atomic<bool> m_running{true};
 
     // Wayland core & multi-monitor state

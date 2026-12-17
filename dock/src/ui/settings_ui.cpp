@@ -300,7 +300,7 @@ void SettingsWindow::rebuildControls() {
             addSlider("Дисперсия", &m_config->dispersion, 0.0f, 1.0f, "%", false, false);
             addSlider("Плотность тона", &m_config->tint_a, 0.0f, 0.70f, "%", false, false);
             addSlider("Блик по контуру", &m_config->rim_intensity, 0.0f, 2.0f, "%", false, false);
-            addIntSlider("Частота фона", &m_config->backdrop_fps, 0.0f, 240.0f, " fps", false, false);
+            addIntSlider("Частота фона", &m_config->backdrop_fps, 0.0f, 360.0f, " fps", false, false);
             y += 2.0;
             placeColorPicker(y);
         } else {
@@ -411,6 +411,7 @@ void SettingsWindow::updateSliderAt(double x) {
 
     if (s.intValue) {
         int iv = static_cast<int>(std::round(newVal));
+        if (s.intValue == &m_config->backdrop_fps && iv > 0) iv = std::max(10, iv);
         if (*s.intValue != iv) {
             *s.intValue = iv;
             if (m_onChange) m_onChange(s.layoutChange, s.clockChange, false);

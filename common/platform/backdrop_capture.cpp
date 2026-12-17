@@ -713,9 +713,9 @@ void BackdropCapture::onStreamProcess(StreamSlot &slot) {
     const bool dockPaused = m_dockPaused.load(std::memory_order_relaxed);
 
     int fps = m_maxFps.load(std::memory_order_relaxed);
-    if (fps < 60 && slot.valid) {
+    if (slot.valid) {
         auto minInterval = std::chrono::microseconds(1000000 / std::max(10, fps));
-        if ((now - slot.lastProcess) < minInterval) {
+        if ((now - slot.lastProcess) + std::chrono::microseconds(500) < minInterval) {
             pw_stream_queue_buffer(slot.pwStream, pwBuf);
             return;
         }

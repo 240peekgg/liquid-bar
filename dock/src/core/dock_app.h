@@ -97,6 +97,7 @@ public:
     bool init();
     int run();
     void stop() { m_running = false; }
+    void requestRestart() { m_restart = true; stop(); }
     void setOutputOverride(const std::string &output) { m_outputOverride = output; }
     void signalMetaToggle(); // async-signal-safe (writes to eventfd)
 
@@ -219,6 +220,7 @@ private:
     }
     RectI launcherScreenRect(int lw, int lh) const;
 
+    bool m_restart = false;
     bool m_running = true;
     bool m_hiddenCleared = false;
     DockConfig m_config;

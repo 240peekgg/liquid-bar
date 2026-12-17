@@ -43,7 +43,7 @@ public:
 
     // Renders real-time Liquid Glass pills (Vulkan SPIR-V port of almazium glass.glsl) + UI overlay.
     // Optional uiRect scales/positions/fades the cached UI texture entirely on the GPU at 240Hz!
-    void renderFrame(const GlassStateSnapshot &optics,
+    [[nodiscard]] bool renderFrame(const GlassStateSnapshot &optics,
                      const GlassPillDraw *pills, int pillCount,
                      bool drawGlass,
                      const GlassUiDraw *uiRect = nullptr);
@@ -102,6 +102,7 @@ private:
     VkTex m_uiTex;
     VkTex m_blurTexA;
     VkTex m_blurTexB;
+    float m_cachedBlurRadius = -1.0f;
 
     VkStaging m_sceneStaging;
     VkStaging m_uiStaging;

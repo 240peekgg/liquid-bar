@@ -74,7 +74,7 @@ void LiquidNotifyApp::measureCardHeight(NotifCard &card) {
     h += kPadBottom;
     // Ensure icon height (36px) also has clean vertical room
     int minH = card.iconSurf ? 74 : 68;
-    card.height = std::clamp(h, minH, 192);
+    card.naturalHeight = card.height = std::clamp(h, minH, 192);
 
     g_object_unref(l);
     cairo_destroy(cr);
@@ -83,9 +83,20 @@ void LiquidNotifyApp::measureCardHeight(NotifCard &card) {
 
 void LiquidNotifyApp::layoutCards() {
     // Stack bottom-to-top inside m_surfH (newest at bottom = closest to bottom-right corner)
+    int count = 0;
+    int needed = 0;
+    for (const auto &card : m_cards) {
+        if (card.dismissing) continue;
+        ++count;
+        needed += card.naturalHeight;
+    }
+    if (!count) return;
+    const int available = m_surfH - 8 - (count - 1) * kCardGap;
+    const int limit = needed > available ? std::max(68, available / count) : m_surfH;
     double curBottom = double(m_surfH) - 4.0;
     for (int i = static_cast<int>(m_cards.size()) - 1; i >= 0; --i) {
         if (m_cards[i].dismissing) continue;
+        m_cards[i].height = std::min(limit, m_cards[i].naturalHeight);
         double targetY = curBottom - double(m_cards[i].height);
         m_cards[i].yPos.setTarget(targetY);
         curBottom = targetY - double(kCardGap);
@@ -153,7 +164,7 @@ void LiquidNotifyApp::renderNow() {
     }
     m_lastFrameTime = now;
 
-    if (m_windowsDirty) updateOverlayWindows();
+    if (m_windowsDirty || (m_cards.empty() && !m_idleCleared)) updateOverlayWindows();
 
     // Idle shutdown of GPU & PipeWire capture when 0 cards remain!
     if (m_cards.empty()) {
@@ -167,7 +178,7 @@ void LiquidNotifyApp::renderNow() {
             m_renderer.uploadUiBgraPremul(cairo_image_surface_get_data(m_uiSurf), m_surfW, m_surfH);
 
             GlassStateSnapshot optics{};
-            m_renderer.renderFrame(optics, nullptr, 0, false);
+            if (!m_renderer.renderFrame(optics, nullptr, 0, false)) requestRestart();
             updateInputRegion();
             m_backdrop.setDockPaused(true);
             m_idleCleared = true;
@@ -324,7 +335,14 @@ void LiquidNotifyApp::renderNow() {
             pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
             pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
             pango_layout_set_height(layout, availBodyH * PANGO_SCALE);
-            pango_layout_set_text(layout, c.body.c_str(), -1);
+            if (c.height < c.naturalHeight) {
+                auto compact = c.body;
+                std::replace_if(compact.begin(), compact.end(),
+                                [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
+                pango_layout_set_text(layout, compact.c_str(), -1);
+            } else {
+                pango_layout_set_text(layout, c.body.c_str(), -1);
+            }
             int bw2 = 0, bh2 = 0;
             pango_layout_get_pixel_size(layout, &bw2, &bh2);
             showTextShadowed(textX, curY, 0.93, 0.95, 0.98, 0.92 * a);
@@ -407,7 +425,7 @@ void LiquidNotifyApp::renderNow() {
         m_framePending = true;
     }
 
-    m_renderer.renderFrame(optics, pills.data(), static_cast<int>(pills.size()), useGlass && !pills.empty());
+    if (!m_renderer.renderFrame(optics, pills.data(), static_cast<int>(pills.size()), useGlass && !pills.empty())) requestRestart();
 }
 
 } // namespace liquidnotify

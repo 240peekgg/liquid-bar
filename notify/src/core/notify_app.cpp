@@ -1,7 +1,7 @@
 #include "core/notify_app.h"
+#include "wayland_poll.h"
 
 #include <linux/input-event-codes.h>
-#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -73,7 +73,7 @@ static const zwlr_layer_surface_v1_listener kLayerL = {
     .configure = [](void *d, zwlr_layer_surface_v1 *, uint32_t s, uint32_t w, uint32_t h) {
         static_cast<LiquidNotifyApp *>(d)->onLayerConfigure(s, w, h);
     },
-    .closed = [](void *d, zwlr_layer_surface_v1 *) { static_cast<LiquidNotifyApp *>(d)->stop(); }
+    .closed = [](void *d, zwlr_layer_surface_v1 *) { static_cast<LiquidNotifyApp *>(d)->requestRestart(); }
 };
 static const org_kde_plasma_window_management_listener kWinMgmtL = {
     .show_desktop_changed = [](void *, org_kde_plasma_window_management *, uint32_t) {},
@@ -201,18 +201,9 @@ void LiquidNotifyApp::selectActiveMonitor(bool allowRecreate) {
     if (sel.refreshHz > 0) m_refreshHz = sel.refreshHz;
 
     if (allowRecreate && outputChanged && m_layerSurface && m_surface) {
-        zwlr_layer_surface_v1_destroy(m_layerSurface);
-        m_layerSurface = zwlr_layer_shell_v1_get_layer_surface(
-            m_layerShell, m_surface, m_output,
-            ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "notification");
-        zwlr_layer_surface_v1_set_size(m_layerSurface, m_surfW, m_surfH);
-        zwlr_layer_surface_v1_set_anchor(
-            m_layerSurface, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-        zwlr_layer_surface_v1_set_margin(m_layerSurface, 0, kMarginRight, kMarginBottom, 0);
-        zwlr_layer_surface_v1_set_exclusive_zone(m_layerSurface, 0);
-        zwlr_layer_surface_v1_set_keyboard_interactivity(m_layerSurface, 0);
-        zwlr_layer_surface_v1_add_listener(m_layerSurface, &kLayerL, this);
-        wl_surface_commit(m_surface);
+        // A layer role cannot be assigned to an already buffered Vulkan surface.
+        requestRestart();
+        return;
     }
 
     if (m_configured) {
@@ -368,13 +359,23 @@ void LiquidNotifyApp::onLayerConfigure(uint32_t serial, uint32_t w, uint32_t h) 
     }
     if (!m_configured) {
         m_configured = true;
-        m_renderer.init(m_display, m_surface, m_surfW, m_surfH);
+        if (!m_renderer.init(m_display, m_surface, m_surfW, m_surfH)) {
+            requestRestart();
+            return;
+        }
         m_uiSurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, m_surfW, m_surfH);
         updateCaptureRectForMonitor();
         m_backdrop.setDockPaused(true);
         updateInputRegion();
         renderNow();
     } else {
+        if (cairo_image_surface_get_width(m_uiSurf) != m_surfW ||
+            cairo_image_surface_get_height(m_uiSurf) != m_surfH) {
+            cairo_surface_destroy(m_uiSurf);
+            m_uiSurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, m_surfW, m_surfH);
+            updateCaptureRectForMonitor();
+            layoutCards();
+        }
         m_renderer.resize(m_surfW, m_surfH);
         scheduleRender();
     }
@@ -387,6 +388,7 @@ void LiquidNotifyApp::reloadConfigIfChanged() {
     if (stat(p.c_str(), &st) == 0 && st.st_mtime != m_cfgMtime) {
         m_cfgMtime = st.st_mtime;
         m_cfg = loadConfig();
+        m_backdrop.setMaxFps(m_cfg.backdrop_fps > 0 ? m_cfg.backdrop_fps : m_refreshHz);
     }
 }
 
@@ -714,8 +716,14 @@ int LiquidNotifyApp::run() {
     int pwFd = m_backdrop.notifyFd();
 
     while (m_running) {
-        while (wl_display_prepare_read(m_display) != 0) wl_display_dispatch_pending(m_display);
-        wl_display_flush(m_display);
+        if (!prepareWaylandRead(m_display)) {
+            requestRestart();
+            break;
+        }
+        if (!m_running) {
+            wl_display_cancel_read(m_display);
+            break;
+        }
 
         pollfd fds[4]{};
         int n = 0;
@@ -732,15 +740,15 @@ int LiquidNotifyApp::run() {
         if (ret < 0) {
             wl_display_cancel_read(m_display);
             if (errno == EINTR) continue;
+            requestRestart();
             break;
         }
 
-        if (fds[idxWl].revents & POLLIN) {
-            if (wl_display_read_events(m_display) < 0) break;
-            wl_display_dispatch_pending(m_display);
-        } else {
-            wl_display_cancel_read(m_display);
+        if (!dispatchWaylandRead(m_display, fds[idxWl].revents)) {
+            requestRestart();
+            break;
         }
+        if (!m_running) break;
 
         if (idxDbus >= 0 && (fds[idxDbus].revents & POLLIN)) {
             uint64_t val = 0;
@@ -814,7 +822,7 @@ int LiquidNotifyApp::run() {
     if (m_compositor) wl_compositor_destroy(m_compositor);
     if (m_registry) wl_registry_destroy(m_registry);
     if (m_display) wl_display_disconnect(m_display);
-    return 0;
+    return m_restart ? 1 : 0;
 }
 
 } // namespace liquidnotify

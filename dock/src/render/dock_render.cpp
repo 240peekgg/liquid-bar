@@ -136,7 +136,7 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
             cairo_translate(cr, drawCx - visW * 0.5, drawCy - visH * 0.5);
             cairo_scale(cr, visW / double(iw), visH / double(ih));
             cairo_set_source_surface(cr, icon, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+            cairo_pattern_set_filter(cairo_get_source(cr), m_animating ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BEST);
             cairo_paint_with_alpha(cr, itemAlpha);
             cairo_restore(cr);
         }
@@ -450,7 +450,7 @@ void DockApp::render() {
         m_uiDirty = true;
         GlassStateSnapshot emptySnap = buildGlassSnapshot();
         syncGlassState(emptySnap);
-        m_glassRenderer.renderFrame(emptySnap, nullptr, 0, false);
+        if (!m_glassRenderer.renderFrame(emptySnap, nullptr, 0, false)) requestRestart();
         m_needsRedraw = false;
         return;
     }
@@ -495,7 +495,7 @@ void DockApp::render() {
         requestFrame(false);
     }
 
-    m_glassRenderer.renderFrame(snap, pills, pillCount, useBuiltinGlass);
+    if (!m_glassRenderer.renderFrame(snap, pills, pillCount, useBuiltinGlass)) requestRestart();
     m_needsRedraw = false;
 }
 

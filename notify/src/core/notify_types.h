@@ -203,6 +203,7 @@ struct NotifCard {
     cairo_surface_t *iconSurf = nullptr;
     bool ownsIcon = false;
 
+    int naturalHeight = 84;
     int height = 84;
     Spring1D offsetX; // +390 (offscreen right) -> 0 (rest) -> +390 (dismissed)
     Spring1D yPos;    // top Y in surface coords
@@ -231,6 +232,7 @@ struct NotifCard {
             urgency = o.urgency; progressValue = o.progressValue;
             iconSurf = o.iconSurf; ownsIcon = o.ownsIcon;
             o.iconSurf = nullptr; o.ownsIcon = false;
+            naturalHeight = o.naturalHeight;
             height = o.height; offsetX = o.offsetX; yPos = o.yPos; alpha = o.alpha;
             remainMs = o.remainMs; sticky = o.sticky; dismissing = o.dismissing;
             closeReason = o.closeReason; hovered = o.hovered;

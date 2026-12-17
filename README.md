@@ -1,17 +1,8 @@
 <div align="center">
 
-# Liquid Bar — 240 Hz Vulkan Liquid Glass Dock & Notifications
+# Liquid Bar
 
-### **~40 MB RAM (Dock) · 32 MB RAM (Notifications) · 14 MiB VRAM · 0% CPU в простое · Настоящее преломление стекла на GPU**
-
-![RAM Dock](https://img.shields.io/badge/Dock%20RAM-~40%20MB%20Dirty-0ea5e9?style=for-the-badge)
-![RAM Notify](https://img.shields.io/badge/Notify%20RAM-32%20MB%20Dirty-6366f1?style=for-the-badge)
-![VRAM](https://img.shields.io/badge/VRAM-14%20MiB-10b981?style=for-the-badge)
-![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.0%25-22c55e?style=for-the-badge)
-![Refresh](https://img.shields.io/badge/Vulkan-240%20Hz%20Spring%20Physics-f59e0b?style=for-the-badge)
-![KDE](https://img.shields.io/badge/KDE%20Plasma%206-Wayland-3b82f6?style=for-the-badge)
-
-<br>
+Док и уведомления для KDE Plasma 6 на Wayland
 
 ![Liquid Bar — Vulkan Liquid Glass Dock](assets/dock.png)
 
@@ -23,19 +14,13 @@
 
 ---
 
-Ультралёгкий **Liquid Glass** док-бар (`liquid-dock`) и демон уведомлений (`liquid-notify`) для **KDE Plasma 6 (KWin Wayland)** на чистом **C++20 / Wayland / Vulkan / PipeWire / Cairo**.
+Liquid Bar состоит из двух приложений на C++20. Док и уведомления получают фон через PipeWire, рисуют текст и значки через Cairo и обрабатывают стекло в Vulkan.
 
-Настоящее преломление стекла в реальном времени (2-pass linear-light Gaussian blur + оптический бевел + 7-полосная хроматическая дисперсия + римлайт) работает прямо на GPU через Vulkan — **поддерживает живые/видео-обои и движущиеся окна за стеклом**, и выдаёт честные **240 Гц** с пружинной физикой и объёмосохраняющей «желейностью» в стиле iOS 26/27 Liquid Glass.
+## Производительность и сон
 
-## Потребление ресурсов (реальный замер на `2560×1440 @ 240 Hz`, RTX 5060)
-
-| Процесс | CPU (покой) | Чистая RAM (`Private_Dirty`) | С общими либами (`PSS`) | VRAM (GPU) | GPU (`SM`) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **`liquid-dock`** *(Vulkan)* | **`0.00%`** | **`~40–77 MB`** *(40 MB покой)* | `103–122 MB` | **`14 MiB`** | **`0%`** |
-| **`liquid-notify`** *(Vulkan)* | **`0.00%`** | **`32.4 MB`** | `56.4 MB` | **`14 MiB`** | **`0%`** |
-| `plasmashell` *(для сравнения)* | `0.00%` | `116–320 MB` | `140–563 MB` | `121–753 MiB` | — |
-
----
+- Анимацию задаёт композитор. В настройках «Частота фона» можно отдельно ограничить обновление фона до 10–360 кадров/с. «Авто» использует частоту монитора.
+- При включённом скрытии в полном экране док не захватывает полноэкранную игру для эффекта стекла. При вызове через `Meta` за стеклом видны обои.
+- После сна или потери поверхности Wayland док запрашивает перезапуск. Автоматическое восстановление обеспечивает пользовательская служба systemd, которую включает установщик. Если вы запускаете бинарник вручную, после выхода процесса его нужно запустить повторно.
 
 ## Что входит в репозиторий
 
@@ -51,11 +36,11 @@
      - Индикаторные точки показывают количество открытых окон приложения (1–3 точки).
      - Наведение на иконку с 2+ окнами (через `550 мс`) открывает GPU-ускоренное Liquid Glass окно с живыми PipeWire-миниатюрами, кнопкой закрытия `×`, закрытием средней кнопкой мыши и плавным скроллом.
      - Колёсико мыши над иконкой быстро переключает окна приложения по кругу.
-   - **Встроенный лаунчер приложений с поиском** (GPU-композитинг на 240 FPS, кнопки питания: Сон / Перезагрузка / Завершение работы, закрепление ПКМ).
+   - **Встроенный лаунчер приложений с поиском** (кнопки питания: Сон / Перезагрузка / Завершение работы, закрепление ПКМ).
    - **Встроенное окно настроек** (ПКМ по доку -> *Настройки дока…*) с live-применением и hot-reload конфига `~/.config/liquid-dock/config.ini`.
 
 2. **`liquid-notify`** (`notify/`) — Wayland Liquid Glass демон уведомлений:
-   - Полная реализация D-Bus спецификации `org.freedesktop.Notifications` (перехватывает уведомления от Telegram, Discord, браузеров, системы и т.д.).
+   - Поддержка D-Bus интерфейса `org.freedesktop.Notifications` (перехватывает уведомления от Telegram, Discord, браузеров, системы и т.д.).
    - Реалтайм Vulkan Liquid Glass карточки в правом нижнем углу (до 4 карточек одновременно) с иконками приложений, кликабельными action-кнопками и наследованием оптических настроек стекла из `~/.config/liquid-dock/config.ini`.
 
 > Отдельные часы на рабочий стол (`liquid-clock`) вынесены в отдельный репозиторий — `liquid-dock` и `liquid-notify` полностью независимы, но сохраняют совместимость с ними через shared memory и ignore-список окон.
@@ -104,10 +89,15 @@ sudo apt install build-essential cmake ninja-build pkg-config \
 Скачай готовый архив из [GitHub Releases](https://github.com/240peekgg/liquid-bar/releases/latest) (x86_64, Arch / CachyOS, `glibc 2.44+` — для более старых дистрибутивов собери из исходников ниже):
 
 ```bash
-curl -LO https://github.com/240peekgg/liquid-bar/releases/latest/download/liquid-bar-v1.1.1-linux-x86_64.tar.gz
-tar -xzf liquid-bar-v1.1.1-linux-x86_64.tar.gz
-cd liquid-bar-v1.1.1-linux-x86_64
-./install-prebuilt.sh
+version=v1.1.3
+name="liquid-bar-$version-linux-x86_64"
+url="https://github.com/240peekgg/liquid-bar/releases/download/$version"
+curl -fLO "$url/$name.tar.gz"
+curl -fLO "$url/SHA256SUMS.txt"
+sha256sum --check --ignore-missing SHA256SUMS.txt
+tar -xzf "$name.tar.gz"
+cd "$name"
+./scripts/install.sh --prebuilt
 ```
 
 ---

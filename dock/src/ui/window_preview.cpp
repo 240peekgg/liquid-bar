@@ -1146,7 +1146,7 @@ void WindowPreviewPopup::render() {
 
     GlassPillDraw card{pillX, pillY, pillW, pillH, optics.corner_radius, float(alpha)};
     GlassUiDraw uiDraw{pillX, pillY, pillW, pillH, float(alpha)};
-    m_glass.renderFrame(optics, &card, 1, useGlass, &uiDraw);
+    if (!m_glass.renderFrame(optics, &card, 1, useGlass, &uiDraw)) closeImmediate();
     m_needsRedraw = false;
 }
 

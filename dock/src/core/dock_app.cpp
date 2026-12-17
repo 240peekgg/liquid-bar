@@ -1,8 +1,8 @@
 #include "core/dock_app.h"
+#include "wayland_poll.h"
 #include "render/dock_cairo_helpers.h"
 
 #include <gio/gio.h>
-#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/timerfd.h>
@@ -739,16 +739,29 @@ void DockApp::openDockSettings() {
 }
 
 
+// BOOTTIME includes suspend. MONOTONIC excludes it and both ignore wall clock changes.
+static int64_t suspendedMilliseconds() {
+    timespec boot{}, awake{};
+    clock_gettime(CLOCK_MONOTONIC, &awake);
+    clock_gettime(CLOCK_BOOTTIME, &boot);
+    return (boot.tv_sec - awake.tv_sec) * 1000 + (boot.tv_nsec - awake.tv_nsec) / 1000000;
+}
+
 int DockApp::run() {
+    const auto suspendedAtStart = suspendedMilliseconds();
     int wlFd = wl_display_get_fd(m_display);
     int backdropFd = m_backdrop.notifyFd();
     int previewThumbFd = m_preview.notifyFd();
 
     while (m_running) {
-        while (wl_display_prepare_read(m_display) != 0) {
-            wl_display_dispatch_pending(m_display);
+        if (!prepareWaylandRead(m_display)) {
+            requestRestart();
+            break;
         }
-        wl_display_flush(m_display);
+        if (!m_running) {
+            wl_display_cancel_read(m_display);
+            break;
+        }
 
         struct pollfd fds[9];
         int nfds = 0;
@@ -816,15 +829,22 @@ int DockApp::run() {
         if (ret < 0) {
             wl_display_cancel_read(m_display);
             if (errno == EINTR) continue;
+            requestRestart();
             break;
         }
 
-        if (fds[idxWl].revents & POLLIN) {
-            if (wl_display_read_events(m_display) < 0) break;
-            wl_display_dispatch_pending(m_display);
-        } else {
+        if (idxTimer >= 0 && (fds[idxTimer].revents & POLLIN) &&
+            suspendedMilliseconds() - suspendedAtStart > 500) {
             wl_display_cancel_read(m_display);
+            std::cerr << "[liquid-dock] Resumed from sleep, restarting Wayland and Vulkan session\n";
+            requestRestart();
+            break;
         }
+        if (!dispatchWaylandRead(m_display, fds[idxWl].revents)) {
+            requestRestart();
+            break;
+        }
+        if (!m_running) break;
 
         if (idxMeta >= 0 && (fds[idxMeta].revents & POLLIN)) {
             uint64_t cnt = 0;
@@ -938,7 +958,7 @@ int DockApp::run() {
             }
         }
     }
-    return 0;
+    return m_restart ? 1 : 0;
 }
 
 } // namespace liquiddock

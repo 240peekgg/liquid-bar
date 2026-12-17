@@ -129,6 +129,11 @@ inline bool isWindowFullscreen(const WindowLogicInfo &w, int screenW, int screen
     return false;
 }
 
+inline bool canCaptureBackdrop(const WindowLogicInfo &w, bool hideOnFullscreen, int width, int height) {
+    if (!w.ready || (w.state & WinState::Minimized) || isIgnoredDockWindow(w)) return false;
+    return !hideOnFullscreen || !isWindowFullscreen(w, width, height);
+}
+
 struct ScreenOcclusionState {
     bool fullscreenActive = false;
     bool maximizedActive = false;

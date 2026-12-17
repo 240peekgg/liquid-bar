@@ -900,6 +900,7 @@ void GlassRenderer::shutdown() {
     m_descDirty = true;
     m_needsSwapRecreate = false;
     m_hasBackdrop = false;
+    m_cachedBlurRadius = -1.0f;
     m_ready = false;
 }
 
@@ -933,25 +934,26 @@ void GlassRenderer::uploadUiBgraPremul(const uint8_t *bgra, int width, int heigh
     m_uiDirty = true;
 }
 
-void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
+bool GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
                                 const GlassPillDraw *pills, int pillCount,
                                 bool drawGlass,
                                 const GlassUiDraw *uiRect) {
-    if (!m_ready || g_vk.device == VK_NULL_HANDLE) return;
+    if (!m_ready || g_vk.device == VK_NULL_HANDLE) return false;
 
-    vkWaitForFences(g_vk.device, 1, &m_inFlightFence, VK_TRUE, UINT64_MAX);
+    constexpr uint64_t timeoutNs = 2'000'000'000;
+    if (vkWaitForFences(g_vk.device, 1, &m_inFlightFence, VK_TRUE, timeoutNs) != VK_SUCCESS) return false;
 
     if (m_needsSwapRecreate || m_swapchain == VK_NULL_HANDLE) {
-        if (!createSwapchain()) return;
+        if (!createSwapchain()) return false;
     }
 
     uint32_t imgIdx = 0;
-    VkResult acq = vkAcquireNextImageKHR(g_vk.device, m_swapchain, UINT64_MAX, m_imgAvailSem, VK_NULL_HANDLE, &imgIdx);
+    VkResult acq = vkAcquireNextImageKHR(g_vk.device, m_swapchain, timeoutNs, m_imgAvailSem, VK_NULL_HANDLE, &imgIdx);
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-        if (!createSwapchain()) return;
-        acq = vkAcquireNextImageKHR(g_vk.device, m_swapchain, UINT64_MAX, m_imgAvailSem, VK_NULL_HANDLE, &imgIdx);
+        if (!createSwapchain()) return false;
+        acq = vkAcquireNextImageKHR(g_vk.device, m_swapchain, timeoutNs, m_imgAvailSem, VK_NULL_HANDLE, &imgIdx);
     }
-    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return;
+    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return false;
 
     // Upload staging buffers cleanly after fence wait (zero CPU/GPU data race)
     bool doSceneCopy = false;
@@ -963,6 +965,9 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
             std::memcpy(m_sceneStaging.mapped, m_pendingScene.data(), sz);
             doSceneCopy = true;
             m_sceneDirty = false;
+            m_cachedBlurRadius = -1.0f;
+        } else {
+            return false;
         }
     }
 
@@ -975,6 +980,8 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
             std::memcpy(m_uiStaging.mapped, m_pendingUi.data(), sz);
             doUiCopy = true;
             m_uiDirty = false;
+        } else {
+            return false;
         }
     }
 
@@ -982,11 +989,11 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
     const bool canGlass = drawGlass && m_hasBackdrop && m_sceneTex.w > 0 && m_sceneTex.h > 0 && pillCount > 0;
     const bool needBlur = canGlass && optics.frost > 0.001f && blurRad > 0.5f;
 
-    if (needBlur) {
-        ensureTexture(m_blurTexA, m_sceneTex.w, m_sceneTex.h, g_vk.blurFormat,
-                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, true);
-        ensureTexture(m_blurTexB, m_sceneTex.w, m_sceneTex.h, g_vk.blurFormat,
-                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, true);
+    const bool refreshBlur = needBlur && m_cachedBlurRadius != blurRad;
+    if (refreshBlur) {
+        constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (!ensureTexture(m_blurTexA, m_sceneTex.w, m_sceneTex.h, g_vk.blurFormat, usage, true) ||
+            !ensureTexture(m_blurTexB, m_sceneTex.w, m_sceneTex.h, g_vk.blurFormat, usage, true)) return false;
     }
 
     if (m_descDirty) {
@@ -994,14 +1001,13 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
     }
 
     SwapFormatPipelines *sp = g_vk.getOrCreateSwapPipelines(m_swapFormat);
-    if (!sp) return;
+    if (!sp) return false;
 
-    vkResetFences(g_vk.device, 1, &m_inFlightFence);
-    vkResetCommandBuffer(m_cmdBuf, 0);
+    if (vkResetCommandBuffer(m_cmdBuf, 0) != VK_SUCCESS) return false;
 
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(m_cmdBuf, &bi);
+    if (vkBeginCommandBuffer(m_cmdBuf, &bi) != VK_SUCCESS) return false;
 
     // 1. Copy staged textures to device-local images
     if (doSceneCopy) {
@@ -1025,8 +1031,8 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
         m_uiTex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
-    // 2. Two-pass linear-light Gaussian blur (always realtime on GPU!)
-    if (needBlur && m_blurTexA.fbo && m_blurTexB.fbo) {
+    // The blurred backdrop is independent of pill geometry and icon animations.
+    if (refreshBlur) {
         VkViewport bvp{0.0f, 0.0f, float(m_sceneTex.w), float(m_sceneTex.h), 0.0f, 1.0f};
         VkRect2D bsc{{0, 0}, {static_cast<uint32_t>(m_sceneTex.w), static_cast<uint32_t>(m_sceneTex.h)}};
 
@@ -1154,7 +1160,7 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
     }
 
     vkCmdEndRenderPass(m_cmdBuf);
-    vkEndCommandBuffer(m_cmdBuf);
+    if (vkEndCommandBuffer(m_cmdBuf) != VK_SUCCESS) return false;
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -1165,9 +1171,12 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
     si.pCommandBuffers = &m_cmdBuf;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &m_renderDoneSem;
+    if (vkResetFences(g_vk.device, 1, &m_inFlightFence) != VK_SUCCESS) return false;
     if (vkQueueSubmit(g_vk.queue, 1, &si, m_inFlightFence) != VK_SUCCESS) {
-        return;
+        return false;
     }
+
+    if (refreshBlur) m_cachedBlurRadius = blurRad;
 
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
@@ -1179,6 +1188,7 @@ void GlassRenderer::renderFrame(const GlassStateSnapshot &optics,
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
         m_needsSwapRecreate = true;
     }
+    return pres == VK_SUCCESS || pres == VK_SUBOPTIMAL_KHR;
 }
 
 } // namespace liquiddock

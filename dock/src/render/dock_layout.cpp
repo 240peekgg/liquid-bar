@@ -234,7 +234,7 @@ void DockApp::updateAnimations(float rawDt) {
 
     updateTooltipTracking(dt, stillMoving);
 
-    if (stillMoving) m_uiDirty = true;
+    if (stillMoving || m_animating) m_uiDirty = true;
     m_animating = stillMoving;
 }
 

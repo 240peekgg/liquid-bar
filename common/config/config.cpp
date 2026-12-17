@@ -191,7 +191,10 @@ DockConfig loadConfig() {
         else if (key == "dodge_maximized") cfg.dodge_maximized = parseBool(val);
         else if (key == "show_tooltips") cfg.show_tooltips = parseBool(val);
         else if (key == "show_indicators") cfg.show_indicators = parseBool(val);
-        else if (key == "backdrop_fps") cfg.backdrop_fps = std::clamp(parseInt(val, 0), 0, 360);
+        else if (key == "backdrop_fps") {
+            int fps = parseInt(val, 0);
+            cfg.backdrop_fps = fps <= 0 ? 0 : std::clamp(fps, 10, 360);
+        }
 
         else if (key == "glass_enabled") cfg.glass_enabled = parseBool(val);
         else if (key == "snow_enabled") cfg.snow_enabled = parseBool(val);

@@ -255,7 +255,20 @@ static void testDragReorderBoundsAndSwaps() {
     std::printf("[PASS] testDragReorderBoundsAndSwaps\n");
 }
 
+static void testGameBackdrop() {
+    auto game = makeWin("game", "game", WinState::Fullscreen, 0, 0, 1920, 1080);
+    assert(!canCaptureBackdrop(game, true, 1920, 1080));
+    assert(canCaptureBackdrop(game, false, 1920, 1080));
+    game.state = 0; // borderless game behind a floating window
+    assert(!canCaptureBackdrop(game, true, 1920, 1080));
+    game.state = WinState::Maximized;
+    assert(canCaptureBackdrop(game, true, 1920, 1080));
+    game.state = WinState::Minimized;
+    assert(!canCaptureBackdrop(game, false, 1920, 1080));
+}
+
 int main() {
+    testGameBackdrop();
     testMaximizedIsNeverFullscreen();
     testAltTabOverFullscreenUnlocksDock();
     testMetaDShowDesktopOverridesOcclusionAndClick();

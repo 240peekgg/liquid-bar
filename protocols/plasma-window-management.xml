@@ -42,11 +42,6 @@
       <arg name="internal_window_id" type="uint"/>
     </request>
 
-    <request name="get_window_by_uuid" since="12">
-      <arg name="id" type="new_id" interface="org_kde_plasma_window"/>
-      <arg name="internal_window_uuid" type="string"/>
-    </request>
-
     <event name="show_desktop_changed">
       <arg name="state" type="uint"/>
     </event>
@@ -58,6 +53,11 @@
     <event name="stacking_order_changed" since="11">
       <arg name="ids" type="array"/>
     </event>
+
+    <request name="get_window_by_uuid" since="12">
+      <arg name="id" type="new_id" interface="org_kde_plasma_window"/>
+      <arg name="internal_window_uuid" type="string"/>
+    </request>
 
     <event name="stacking_order_uuid_changed" since="12">
       <arg name="uuids" type="string"/>
