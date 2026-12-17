@@ -5,6 +5,18 @@
 
 namespace liquiddock {
 
+// Map pointer coordinates back through the last presented slide and scale.
+struct PopupTransform {
+    double x = 0, y = 0, scaleX = 0, scaleY = 0;
+    double localX(double px) const { return scaleX > 0 ? (px - x) / scaleX : -1; }
+    double localY(double py) const { return scaleY > 0 ? (py - y) / scaleY : -1; }
+};
+
+inline float dockCrossSpan(float size, float magnification, float pad, float margin, float menuSpan) {
+    // Leave room for the larger of the tooltip animation and the full context menu.
+    return size + 2 * pad + margin + std::max(size * (magnification - 1) + 148, menuSpan + 22);
+}
+
 // Compute a safe, teleport-free frame delta time.
 // When waking up from idle (wasAnimating == false), clamps to 1 nominal frame
 // so the very first frame never jumps 50ms into the animation.

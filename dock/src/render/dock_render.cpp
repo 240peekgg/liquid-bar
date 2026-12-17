@@ -163,7 +163,8 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
 
         double ir = 1.0, ig = 1.0, ib = 1.0;
         if (item.demandsAttention && !item.active) {
-            double pulse = 0.5 + 0.5 * std::sin(m_animClockSec * 5.2);
+            double seconds = std::chrono::duration<double>(m_lastFrameTime.time_since_epoch()).count();
+            double pulse = 0.5 + 0.5 * std::sin(seconds * 5.2);
             ir = 1.0;
             ig = 0.62 + 0.34 * pulse;
             ib = 0.28 + 0.40 * pulse;

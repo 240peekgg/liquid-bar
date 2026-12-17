@@ -185,21 +185,26 @@ void DockApp::onPointerAxis(uint32_t axis, double value) {
         m_preview.onPointerAxis(value);
         return;
     }
-    if (m_pointerSurface == m_surface && m_hoveredIdx >= 0 &&
-        m_hoveredIdx < static_cast<int>(m_items.size()) &&
-        m_items[m_hoveredIdx].windowUuids.size() >= 2) {
-        auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastScrollCycleTime).count() < 140) {
-            return;
+    if (value == 0.0 || m_pointerSurface != m_surface || !m_pressedId.empty()) return;
+    const int hit = itemUnderPointer();
+    if (hit >= 0 && m_items[hit].windowUuids.size() >= 2) {
+        const auto now = std::chrono::steady_clock::now();
+        if (m_scrollItemId != m_items[hit].id || now - m_lastScrollCycleTime > std::chrono::milliseconds(240) ||
+            m_scrollDelta * value < 0) {
+            m_scrollDelta = 0;
         }
         m_lastScrollCycleTime = now;
+        m_scrollItemId = m_items[hit].id;
+        m_scrollDelta += value;
+        if (std::abs(m_scrollDelta) < 8.0) return;
+        m_scrollDelta = 0;
         std::unordered_map<std::string, WindowLogicInfo> winMap;
         winMap.reserve(m_windows.size());
         for (const auto &[uuid, wp] : m_windows) {
             if (wp) winMap[uuid] = wp->toLogicInfo();
         }
         std::string nextUuid = pickNextCycledWindowUuid(
-            m_items[m_hoveredIdx].windowUuids, winMap, (value > 0.0) ? 1 : -1);
+            m_items[hit].windowUuids, winMap, (value > 0.0) ? 1 : -1);
         if (!nextUuid.empty()) {
             activateWindowByUuid(nextUuid);
         }
@@ -296,6 +301,8 @@ void DockApp::onPointerLeave(wl_surface *surface) {
         }
         m_pointerInsideDock = false;
         m_hoveredIdx = -1;
+        m_previewDismissedId.clear();
+        m_scrollItemId.clear();
         m_pressedId.clear();
         m_menuHover = -1;
         disarmPreviewOpenTimer();
@@ -304,7 +311,7 @@ void DockApp::onPointerLeave(wl_surface *surface) {
         }
 
         const bool menuInteractive = m_menuOpen && !m_menuClosing;
-        const bool autoDodge = m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized);
+        const bool autoDodge = dodgeEnabled();
         if (autoDodge && !m_fullscreenPeek && !(m_fullscreenActive && m_config.hide_on_fullscreen) &&
             !menuInteractive && !m_launcher.isOpen() && !m_preview.isOpen() && m_visibility > 0.1f) {
             // Brief 150ms grace delay so grazing the dock edge never yanks it away
@@ -333,10 +340,7 @@ void DockApp::onPointerMotion(double x, double y) {
     if (m_pointerSurface == m_surface) {
         m_mouseX = x;
         m_mouseY = y;
-        if (m_dragging) {
-            float curPrimary = isHorizontal() ? float(x) : float(y);
-            m_dragPrimaryPos = curPrimary - m_dragPointerOffset;
-        } else if (!m_pressedId.empty() && !m_menuOpen) {
+        if (!m_dragging && !m_pressedId.empty() && !m_menuOpen) {
             double dp = isHorizontal() ? std::abs(x - m_pressStartX) : std::abs(y - m_pressStartY);
             if (dp >= 10.0) {
                 int idx = findItemIndexById(m_pressedId);
@@ -345,21 +349,6 @@ void DockApp::onPointerMotion(double x, double y) {
                     startDrag(idx);
                 }
             }
-        }
-        if (m_menuOpen && !m_menuClosing) {
-            int hit = -1;
-            if (x >= m_menuX && x <= m_menuX + m_menuW && y >= m_menuY && y <= m_menuY + m_menuH) {
-                double curY = m_menuY + kMenuPadY;
-                for (size_t i = 0; i < m_menuItems.size(); ++i) {
-                    if (m_menuItems[i].separatorBefore) curY += kMenuSepH;
-                    if (y >= curY && y < curY + kMenuRowH) {
-                        hit = static_cast<int>(i);
-                        break;
-                    }
-                    curY += kMenuRowH;
-                }
-            }
-            m_menuHover = hit;
         }
         m_uiDirty = true;
         m_needsRedraw = true;
@@ -403,19 +392,21 @@ void DockApp::onPointerButton(uint32_t serial, uint32_t button, uint32_t state) 
         return;
     }
 
+    const int hit = itemUnderPointer();
     // Handle left-button release (finishes drag-to-reorder OR fires tactile click)
     if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
         if (button == BTN_LEFT && m_dragging) {
             m_pressedId.clear();
+            updateDragReorder(0.0f);
             finishDrag();
             return;
         }
         if (button == BTN_LEFT && !m_pressedId.empty()) {
             std::string releasedId = std::move(m_pressedId);
             m_pressedId.clear();
-            if (!m_menuOpen && m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size()) &&
-                m_items[m_hoveredIdx].id == releasedId && !m_items[m_hoveredIdx].removing) {
-                handleDockClick(m_hoveredIdx, BTN_LEFT);
+            if (!m_menuOpen && hit >= 0 && hit < static_cast<int>(m_items.size()) &&
+                m_items[hit].id == releasedId && !m_items[hit].removing) {
+                handleDockClick(hit, BTN_LEFT);
             }
             wakeRender();
         }
@@ -425,10 +416,8 @@ void DockApp::onPointerButton(uint32_t serial, uint32_t button, uint32_t state) 
     if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
 
     if (m_menuOpen && !m_menuClosing) {
-        if (button == BTN_LEFT &&
-            m_mouseX >= m_menuX && m_mouseX <= m_menuX + m_menuW &&
-            m_mouseY >= m_menuY && m_mouseY <= m_menuY + m_menuH) {
-            handleContextMenuClick(m_mouseX, m_mouseY);
+        if (button == BTN_LEFT) {
+            handleContextMenuClick(menuItemAt(m_mouseX, m_mouseY));
         } else {
             closeContextMenu();
         }
@@ -436,14 +425,17 @@ void DockApp::onPointerButton(uint32_t serial, uint32_t button, uint32_t state) 
         return;
     }
 
-    if (m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size()) && !m_items[m_hoveredIdx].removing) {
+    if (hit >= 0 && hit < static_cast<int>(m_items.size()) && !m_items[hit].removing) {
         if (button == BTN_LEFT) {
             // Tactile press compression; drag starts if moved >= 10px, click fires on release
-            m_pressedId = m_items[m_hoveredIdx].id;
+            disarmPreviewOpenTimer();
+            const auto &item = m_items[hit];
+            m_pressedId = item.id;
+            m_dragPointerOffset = isHorizontal() ? float(m_mouseX) - item.cx : float(m_mouseY) - item.cy;
             m_pressStartX = m_mouseX;
             m_pressStartY = m_mouseY;
         } else {
-            handleDockClick(m_hoveredIdx, button);
+            handleDockClick(hit, button);
         }
     } else if (button == BTN_RIGHT) {
         openContextMenu(-1, m_mouseX, m_mouseY);
@@ -461,14 +453,12 @@ void DockApp::startDrag(int itemIdx) {
 
     const bool horiz = isHorizontal();
     float cursorPrimary = horiz ? float(m_mouseX) : float(m_mouseY);
-    float itemPrimary = horiz ? item.cx : item.cy;
 
     m_dragging = true;
     m_dragOrderChanged = false;
     m_draggedId = item.id;
     m_lastDraggedId = item.id;
     m_pressedId.clear(); // release press squash smoothly into lifted state!
-    m_dragPointerOffset = std::clamp(cursorPrimary - itemPrimary, -m_config.icon_size * 0.5f, m_config.icon_size * 0.5f);
     m_dragPrimaryPos = cursorPrimary - m_dragPointerOffset;
     m_dragPrevPrimary = m_dragPrimaryPos;
     m_dragVel = 0.0f;
@@ -477,12 +467,12 @@ void DockApp::startDrag(int itemIdx) {
     wakeRender();
 }
 
-void DockApp::updateDragReorder(float dt) {
-    if (!m_dragging || m_draggedId.empty()) return;
+bool DockApp::updateDragReorder(float dt) {
+    if (!m_dragging || m_draggedId.empty()) return false;
     int dragIdx = findItemIndexById(m_draggedId);
     if (dragIdx < 0 || dragIdx >= static_cast<int>(m_items.size()) || m_items[dragIdx].removing) {
         finishDrag();
-        return;
+        return false;
     }
 
     const bool horiz = isHorizontal();
@@ -518,7 +508,7 @@ void DockApp::updateDragReorder(float dt) {
     }
 
     int targetIdx = computeDragReorderTargetIdx(slots, dragIdx, m_dragPrimaryPos);
-    if (targetIdx == dragIdx) return;
+    if (targetIdx == dragIdx) return std::abs(m_dragVel) > 2.5f;
 
     // Record each item's current pure slot center (without spring offset) so neighbors glide seamlessly!
     std::unordered_map<std::string, float> prevSlot;
@@ -559,6 +549,7 @@ void DockApp::updateDragReorder(float dt) {
             it.scaleSpring.vel += 1.35f; // subtle elastic jelly nudge as neighbor glides across!
         }
     }
+    return true;
 }
 
 void DockApp::finishDrag() {
@@ -596,6 +587,7 @@ void DockApp::handleDockClick(int itemIdx, uint32_t button) {
     if (m_items[itemIdx].removing) return;
 
     const std::string itemId = m_items[itemIdx].id;
+    m_previewDismissedId = itemId;
     disarmPreviewOpenTimer();
     if (m_preview.isOpen()) {
         if (m_items[itemIdx].isLauncher) m_preview.closeImmediate();
@@ -606,7 +598,7 @@ void DockApp::handleDockClick(int itemIdx, uint32_t button) {
             m_catalog.rescanIfChanged();
             int edgeMargin = launcherEdgeMargin();
             m_launcher.toggle(
-                m_display, m_compositor, m_layerShell, &m_catalog, &m_backdrop, &m_config,
+                m_display, m_compositor, m_layerShell, m_output, &m_catalog, &m_backdrop, &m_config,
                 m_screenW, m_screenH, edgeMargin, m_screenRefreshHz,
                 [this](const std::string &id) {
                     return std::any_of(m_config.pinned_apps.begin(), m_config.pinned_apps.end(),
@@ -732,9 +724,11 @@ void DockApp::openContextMenu(int itemIdx, double x, double y) {
         m_menuItems.push_back({"Новое окно", 0, false});
 
         if (!item.windowUuids.empty()) {
+            const bool peeked = m_fullscreenPeek &&
+                std::find(item.windowUuids.begin(), item.windowUuids.end(), m_peekFullscreenUuid) != item.windowUuids.end();
             const char *toggleLbl = (m_showingDesktop || item.minimizedOnly)
                 ? "Развернуть"
-                : (item.active ? "Свернуть" : "Показать");
+                : ((item.active || peeked) ? "Свернуть" : "Показать");
             m_menuItems.push_back({toggleLbl, 5, false});
         }
 
@@ -750,7 +744,8 @@ void DockApp::openContextMenu(int itemIdx, double x, double y) {
     }
     m_menuItems.push_back({"Настройки дока…", 3, !m_menuItems.empty()});
 
-    m_menuW = 196.0;
+    m_menuW = kMenuWidth;
+    m_menuDrawW = m_menuDrawH = 0;
     double h = kMenuPadY * 2.0;
     for (const auto &mi : m_menuItems) {
         if (mi.separatorBefore) h += kMenuSepH;
@@ -815,17 +810,21 @@ void DockApp::closeContextMenu() {
     }
 }
 
-void DockApp::handleContextMenuClick(double, double y) {
-    int idx = -1;
-    double curY = m_menuY + kMenuPadY;
+int DockApp::menuItemAt(double x, double y) const {
+    if (m_menuDrawW <= 0 || m_menuDrawH <= 0) return -1;
+    PopupTransform transform{m_menuDrawX, m_menuDrawY, m_menuDrawScaleX, m_menuDrawScaleY};
+    if (transform.localX(x) < 0 || transform.localX(x) >= m_menuW) return -1;
+    const double localY = transform.localY(y);
+    double top = kMenuPadY;
     for (size_t i = 0; i < m_menuItems.size(); ++i) {
-        if (m_menuItems[i].separatorBefore) curY += kMenuSepH;
-        if (y >= curY && y < curY + kMenuRowH) {
-            idx = static_cast<int>(i);
-            break;
-        }
-        curY += kMenuRowH;
+        if (m_menuItems[i].separatorBefore) top += kMenuSepH;
+        if (localY >= top && localY < top + kMenuRowH) return static_cast<int>(i);
+        top += kMenuRowH;
     }
+    return -1;
+}
+
+void DockApp::handleContextMenuClick(int idx) {
     if (idx < 0 || idx >= static_cast<int>(m_menuItems.size())) {
         closeContextMenu();
         return;

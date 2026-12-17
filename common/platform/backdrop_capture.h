@@ -46,6 +46,9 @@ public:
     void setMaxFps(int fps);
     void setDockPaused(bool paused);
     void setCaptureRect(const RectI &screenRect);
+    RectI globalRect(RectI local) const {
+        return {local.x + m_outputX, local.y + m_outputY, local.w, local.h};
+    }
     void setLauncherCaptureRect(const RectI &screenRect, bool active);
     void setClockSampleRect(const RectI &screenRect);
     void setOverlayWindows(const std::vector<WindowStreamTarget> &targets);
@@ -60,6 +63,7 @@ public:
     bool hasFrames() const { return m_generation.load(std::memory_order_acquire) > 0; }
     bool hasDesktopStream() const;
     void ensureDesktopStream();
+    void retryFailedOverlays();
     const std::string &desktopUuid() const { return m_desktopUuid; }
 
 private:
@@ -77,11 +81,13 @@ private:
         std::vector<uint8_t> croppedRgba;
         int cropW = 0;
         int cropH = 0;
-        // Cached full RGBA of overlay window so dragging updates refraction at 240Hz immediately
+        // Moving windows retain a full frame for recropping between damage events.
         std::vector<uint8_t> rawRgba;
         int rawW = 0;
         int rawH = 0;
         bool valid = false;
+        bool cropOnly = false;
+        std::atomic<bool> needsReconnect{false};
         std::chrono::steady_clock::time_point lastProcess{};
         std::chrono::steady_clock::time_point lastRawUpdate{};
     };
@@ -112,7 +118,6 @@ private:
     std::string m_outputName;
     std::atomic<int> m_maxFps{24};
     std::atomic<bool> m_dockPaused{false};
-    std::atomic<bool> m_desktopNeedsReconnect{false};
     std::chrono::steady_clock::time_point m_desktopStartTime{};
     int m_probeSeq = 0;
     std::string m_desktopUuid;
@@ -131,7 +136,7 @@ private:
     std::vector<uint8_t> m_compositedRgba;
     int m_compW = 0;
     int m_compH = 0;
-    uint64_t m_lastFrameHash = 0;
+    std::vector<uint8_t> m_nextFrame;
     std::atomic<uint64_t> m_generation{0};
 
     // Optional backdrop crop for AppLauncher (only active while launcher is open)

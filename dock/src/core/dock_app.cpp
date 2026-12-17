@@ -303,7 +303,7 @@ void DockApp::openPreviewForItem(int itemIdx) {
     disarmHideGraceTimer();
 
     m_preview.open(
-        m_display, m_compositor, m_layerShell, m_screencast, &m_catalog, &m_backdrop, &m_config,
+        m_display, m_compositor, m_layerShell, m_output, m_screencast, &m_catalog, &m_backdrop, &m_config,
         m_screenW, m_screenH, edgeMargin, m_screenRefreshHz,
         item.id, anchorPrimary, entries,
         [this](const std::string &uuid) { activateWindowByUuid(uuid); },
@@ -464,7 +464,7 @@ void DockApp::onMetaTriggered() {
     if (m_showingDesktop) return;
 
     const bool hiddenByFullscreen = m_fullscreenActive && m_config.hide_on_fullscreen;
-    const bool hiddenByDodge = m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized);
+    const bool hiddenByDodge = dodgeEnabled();
     if (hiddenByFullscreen || hiddenByDodge) {
         enterFullscreenPeek();
     }
@@ -654,7 +654,8 @@ void DockApp::rebuildItems() {
     // Preserve vanishing items IN THEIR EXACT PREVIOUS SLOT ORDER so middle-closing apps
     // collapse smoothly in place instead of teleporting to the end of the dock!
     if (m_itemsInitialized) {
-        for (const auto &oldItem : m_items) {
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            const auto &oldItem = m_items[i];
             if (oldItem.isLauncher || oldItem.presenceSpring.val <= 0.01f) continue;
             bool exists = std::any_of(pinnedItems.begin(), pinnedItems.end(), [&](const DockItem &n) {
                 return n.id == oldItem.id;
@@ -668,10 +669,11 @@ void DockApp::rebuildItems() {
                 dying.demandsAttention = false;
                 dying.windowUuids.clear();
                 if (dying.pinned) {
-                    // Unpinned-from-dock item collapses smoothly in place
-                    dying.pinned = false;
+                    auto pos = pinnedItems.begin() + std::min(i, pinnedItems.size());
+                    pinnedItems.insert(pos, std::move(dying));
+                } else {
+                    unpinned.push_back(std::move(dying));
                 }
-                unpinned.push_back(std::move(dying));
             }
         }
     }
@@ -718,6 +720,17 @@ void DockApp::rebuildItems() {
     m_items = std::move(next);
     if (m_configured) {
         computeLayout();
+        // Pinning a running window can change the slot of several icons.
+        // Preserve their displayed centers, then let the offset springs settle.
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            auto &item = m_items[i];
+            auto old = prevAnim.find(item.id);
+            if (old == prevAnim.end() || old->second.order == static_cast<int>(i) || m_dragging) continue;
+            float &center = isHorizontal() ? item.cx : item.cy;
+            float previous = isHorizontal() ? old->second.cx : old->second.cy;
+            item.offsetSpring.val += previous - center;
+            center = previous;
+        }
     }
 }
 
@@ -859,10 +872,10 @@ int DockApp::run() {
             (void)r;
             std::string pendingId = m_previewPendingId;
             m_previewPendingId.clear();
-            if (!pendingId.empty() && m_pointerInsideDock &&
-                m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size()) &&
-                m_items[m_hoveredIdx].id == pendingId) {
-                openPreviewForItem(m_hoveredIdx);
+            const int hit = itemUnderPointer();
+            if (!pendingId.empty() && hit >= 0 && m_pressedId.empty() && !m_launcher.isOpen() &&
+                pendingId != m_previewDismissedId && m_items[hit].id == pendingId) {
+                openPreviewForItem(hit);
             }
         }
 
@@ -871,10 +884,8 @@ int DockApp::run() {
             ssize_t r = read(m_previewCloseTimerFd, &exp, sizeof(exp));
             (void)r;
             m_previewCloseArmed = false;
-            bool hoveringPreviewed =
-                m_pointerInsideDock && m_hoveredIdx >= 0 &&
-                m_hoveredIdx < static_cast<int>(m_items.size()) &&
-                m_preview.isOpen() && m_items[m_hoveredIdx].id == m_preview.appId();
+            const int hit = itemUnderPointer();
+            bool hoveringPreviewed = hit >= 0 && m_preview.isOpen() && m_items[hit].id == m_preview.appId();
             if (m_preview.isOpen() && !m_pointerInsidePreview && !hoveringPreviewed) {
                 m_preview.requestClose();
             }
@@ -910,10 +921,7 @@ int DockApp::run() {
             }
             if (!isDockHidden()) {
                 m_needsRedraw = true;
-                if (!m_frameCallback) {
-                    render();
-                    requestFrame(true);
-                }
+                requestFrame();
             }
         }
 
@@ -943,6 +951,7 @@ int DockApp::run() {
             }
             if (++m_desktopRetryTicks >= 6) {
                 m_desktopRetryTicks = 0;
+                m_backdrop.retryFailedOverlays();
                 if (!m_backdrop.hasDesktopStream()) {
                     m_backdrop.ensureDesktopStream();
                 }

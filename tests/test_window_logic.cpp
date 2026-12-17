@@ -246,7 +246,14 @@ static void testDragReorderBoundsAndSwaps() {
 
     // Staying between neighbors -> no swap
     assert(computeDragReorderTargetIdx(slots, 2, 210.0f) == 2);
-    assert(computeDragReorderTargetIdx(slots, 2, 270.0f) == 2);
+    assert(computeDragReorderTargetIdx(slots, 2, 251.0f) == 2);
+    assert(computeDragReorderTargetIdx(slots, 2, 260.0f) == 3);
+    assert(computeDragReorderTargetIdx(slots, 3, 249.0f) == 3);
+    assert(computeDragReorderTargetIdx(slots, 3, 240.0f) == 2);
+    assert(computeDragReorderTargetIdx(slots, 1, 280.0f) == 3);
+    slots[2].removing = true;
+    assert(computeDragReorderTargetIdx(slots, 1, 230.0f) == 1);
+    assert(computeDragReorderTargetIdx(slots, 1, 260.0f) == 3);
 
     // Unpinned Y can move left past X (index 4), NEVER into pinned (index 3)!
     assert(computeDragReorderTargetIdx(slots, 5, 350.0f) == 4);
@@ -285,7 +292,28 @@ static void testGameBackdrop() {
     assert(!canCaptureBackdrop(game, occ.fullscreenUuid));
 }
 
+static void testForegroundDodge() {
+    auto browser = makeWin("b", "browser", WinState::Maximized, 0, 0, 1920, 1080);
+    auto chat = makeWin("c", "chat", WinState::Active, 140, 50, 700, 500);
+    auto occ = [&](std::vector<std::string> order) {
+        return computeScreenOcclusion({browser, chat}, order, false, 1920, 1080);
+    };
+    assert(!occ({"b", "c"}).maximizedActive);
+    chat.state = 0;
+    assert(!occ({"b", "c"}).maximizedActive);
+    assert(occ({"c", "b"}).maximizedActive);
+    browser.state |= WinState::Active;
+    chat.state = WinState::Active;
+    assert(!occ({"b", "c"}).maximizedActive);
+    browser.state = 0;
+    browser.x = -1000;
+    assert(!isWindowFullscreen(browser, 1920, 1080));
+    chat.state = 0;
+    assert(pickNextCycledWindowUuid({"c", "b"}, {{"b", browser}, {"c", chat}}, -1) == "c");
+}
+
 int main() {
+    testForegroundDodge();
     testGameBackdrop();
     testMaximizedIsNeverFullscreen();
     testAltTabOverFullscreenUnlocksDock();

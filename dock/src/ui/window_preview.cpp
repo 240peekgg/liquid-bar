@@ -205,11 +205,12 @@ void WindowPreviewPopup::computeGeometryAndPlace() {
         wl_surface_commit(m_surface);
     }
     if (m_backdrop) {
+        m_screenRect = m_backdrop->globalRect(m_screenRect);
         m_backdrop->setLauncherCaptureRect(m_screenRect, true);
     }
 }
 
-void WindowPreviewPopup::open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell,
+void WindowPreviewPopup::open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell, wl_output *output,
                               zkde_screencast_unstable_v1 *screencast, AppCatalog *catalog, BackdropCapture *backdrop,
                               const DockConfig *config, int screenW, int screenH, int edgeMarginPx, int refreshHz,
                               const std::string &appId, int anchorPrimaryPx,
@@ -269,9 +270,10 @@ void WindowPreviewPopup::open(wl_display *display, wl_compositor *compositor, zw
     m_hoveredCloseCard = -1;
     m_lastTime = std::chrono::steady_clock::now();
 
+    m_transform = {};
     m_surface = wl_compositor_create_surface(compositor);
     m_layerSurface = zwlr_layer_shell_v1_get_layer_surface(
-        layerShell, m_surface, nullptr, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "liquid-preview");
+        layerShell, m_surface, output, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "liquid-preview");
     zwlr_layer_surface_v1_add_listener(m_layerSurface, &kPreviewLayerListener, this);
     zwlr_layer_surface_v1_set_keyboard_interactivity(
         m_layerSurface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
@@ -298,6 +300,12 @@ void WindowPreviewPopup::updateWindows(const std::string &appId, int anchorPrima
     }
 
     const bool appSwitched = (appId != m_appId);
+    if (!appSwitched && anchorPrimaryPx == m_anchorPrimary &&
+        std::equal(windows.begin(), windows.end(), m_cards.begin(), m_cards.end(),
+                   [](const auto &w, const auto &card) { return w == card.info; })) {
+        scheduleRender();
+        return;
+    }
     m_appId = appId;
     m_anchorPrimary = anchorPrimaryPx;
 
@@ -330,6 +338,8 @@ void WindowPreviewPopup::updateWindows(const std::string &appId, int anchorPrima
     }
 
     computeGeometryAndPlace();
+    m_targetScrollPx = std::min(m_targetScrollPx, maxScrollOffset());
+    if (m_scrollSpring.val > maxScrollOffset()) m_scrollSpring.snap(maxScrollOffset());
     syncThumbnailStreams();
     m_uiDirty = true;
     scheduleRender();
@@ -397,8 +407,20 @@ void WindowPreviewPopup::syncThumbnailStreams() {
     if (!m_screencast || !m_pwLoop) return;
 
     std::vector<std::string> wanted;
-    for (const auto &c : m_cards) {
+    const bool horiz = m_position == DockPosition::Bottom || m_position == DockPosition::Top;
+    const int extent = horiz ? kCardW : kCardH;
+    const int view = horiz ? m_cardAreaW : m_cardAreaH;
+    // Keep the hovered window live even on displays wider than six cards.
+    if (m_hoveredCard >= 0 && m_hoveredCard < static_cast<int>(m_cards.size())) {
+        const auto &info = m_cards[m_hoveredCard].info;
+        if (!info.minimized && !info.uuid.empty()) wanted.push_back(info.uuid);
+    }
+    for (size_t i = 0; i < m_cards.size(); ++i) {
         if (static_cast<int>(wanted.size()) >= kMaxLiveThumbs) break;
+        if (static_cast<int>(i) == m_hoveredCard) continue;
+        float start = kPad + float(i) * (extent + kCardGap) - m_scrollSpring.val;
+        if (start + extent <= 0 || start >= view) continue;
+        const auto &c = m_cards[i];
         if (!c.info.uuid.empty() && !c.info.minimized) {
             wanted.push_back(c.info.uuid);
         }
@@ -433,6 +455,7 @@ void WindowPreviewPopup::syncThumbnailStreams() {
 void WindowPreviewPopup::startThumbStream(ThumbSlot &slot, const std::string &uuid) {
     if (!m_screencast || uuid.empty()) return;
     slot.uuid = uuid;
+    slot.lastProcess = {};
     slot.valid = false;
     slot.wlStream = zkde_screencast_unstable_v1_stream_window(
         m_screencast, uuid.c_str(), ZKDE_SCREENCAST_UNSTABLE_V1_POINTER_HIDDEN);
@@ -555,6 +578,7 @@ void WindowPreviewPopup::onThumbParamChanged(ThumbSlot &slot, uint32_t id, const
 
     {
         std::lock_guard<std::mutex> lk(m_thumbMutex);
+        slot.lastProcess = {};
         slot.videoFormat = info.format;
         slot.frameW = static_cast<int>(info.size.width);
         slot.frameH = static_cast<int>(info.size.height);
@@ -580,16 +604,16 @@ void WindowPreviewPopup::onThumbProcess(ThumbSlot &slot) {
     if (!pwBuf) return;
 
     auto now = std::chrono::steady_clock::now();
-    if (slot.valid && (now - slot.lastProcess) < std::chrono::milliseconds(55)) {
+    if ((now - slot.lastProcess) < std::chrono::milliseconds(55)) {
         pw_stream_queue_buffer(slot.pwStream, pwBuf);
         return;
     }
-    slot.lastProcess = now;
 
     spa_buffer *spaBuf = pwBuf->buffer;
     if (spaBuf && spaBuf->n_datas > 0 && spaBuf->datas[0].data && spaBuf->datas[0].chunk) {
-        const auto *srcBase = static_cast<const uint8_t *>(spaBuf->datas[0].data) + spaBuf->datas[0].chunk->offset;
-        int stride = spaBuf->datas[0].chunk->stride;
+        const auto &plane = spaBuf->datas[0];
+        const auto &chunk = *plane.chunk;
+        const int stride = chunk.stride;
 
         int fw = 0, fh = 0;
         uint32_t fmt = 0;
@@ -600,7 +624,11 @@ void WindowPreviewPopup::onThumbProcess(ThumbSlot &slot) {
             fmt = slot.videoFormat;
         }
 
-        if (fw > 0 && fh > 0 && stride >= fw * 4) {
+        if (fw > 0 && fh > 0 && stride >= fw * 4 && chunk.offset <= plane.maxsize &&
+            static_cast<size_t>(fh - 1) * stride + fw * 4 <= plane.maxsize - chunk.offset &&
+            chunk.size > 0 && !(chunk.flags & SPA_CHUNK_FLAG_CORRUPTED)) {
+            const auto *srcBase = static_cast<const uint8_t *>(plane.data) + chunk.offset;
+            slot.lastProcess = now;
             // Preserve aspect ratio inside kThumbBoxW x kThumbBoxH
             double sx = double(kThumbBoxW) / double(fw);
             double sy = double(kThumbBoxH) / double(fh);
@@ -700,10 +728,8 @@ void WindowPreviewPopup::hitTest(double x, double y, int &outCard, int &outClose
     outCloseCard = -1;
 
     const bool horiz = (m_position == DockPosition::Bottom || m_position == DockPosition::Top);
-    double ox = horiz ? double(kJellyMargin) : ((m_position == DockPosition::Right) ? double(kSlideHeadroom) : double(kJellyMargin));
-    double oy = horiz ? ((m_position == DockPosition::Top) ? double(kSlideHeadroom) : double(kJellyMargin)) : double(kJellyMargin);
-    double cx = x - ox;
-    double cy = y - oy;
+    double cx = m_transform.localX(x);
+    double cy = m_transform.localY(y);
     if (cx < 0.0 || cy < 0.0 || cx > m_cardAreaW || cy > m_cardAreaH) return;
 
     for (size_t i = 0; i < m_cards.size(); ++i) {
@@ -727,6 +753,7 @@ void WindowPreviewPopup::onPointerMotion(double x, double y) {
     int prevC = m_hoveredCard;
     int prevX = m_hoveredCloseCard;
     hitTest(x, y, m_hoveredCard, m_hoveredCloseCard);
+    if (prevC != m_hoveredCard && m_cards.size() > kMaxLiveThumbs) syncThumbnailStreams();
     if (prevC != m_hoveredCard || prevX != m_hoveredCloseCard) {
         m_uiDirty = true;
         scheduleRender();
@@ -744,18 +771,21 @@ void WindowPreviewPopup::onPointerLeave() {
     }
 }
 
-void WindowPreviewPopup::onPointerAxis(double delta) {
+float WindowPreviewPopup::maxScrollOffset() const {
     const bool horiz = (m_position == DockPosition::Bottom || m_position == DockPosition::Top);
     int n = static_cast<int>(m_cards.size());
     float contentSpan = horiz
         ? float(kPad * 2 + n * kCardW + std::max(0, n - 1) * kCardGap)
         : float(kPad * 2 + n * kCardH + std::max(0, n - 1) * kCardGap);
     float viewSpan = horiz ? float(m_cardAreaW) : float(m_cardAreaH);
-    float maxScroll = std::max(0.0f, contentSpan - viewSpan);
+    return std::max(0.0f, contentSpan - viewSpan);
+}
+
+void WindowPreviewPopup::onPointerAxis(double delta) {
+    float maxScroll = maxScrollOffset();
     if (maxScroll <= 1.0f) return;
 
     float step = static_cast<float>(delta) * 5.0f;
-    if (std::abs(step) < 18.0f && delta != 0.0) step = (delta > 0.0) ? 28.0f : -28.0f;
     float next = std::clamp(m_targetScrollPx + step, 0.0f, maxScroll);
     if (std::abs(next - m_targetScrollPx) > 0.25f) {
         m_targetScrollPx = next;
@@ -993,12 +1023,9 @@ void WindowPreviewPopup::renderUiToCairo(double cornerRadius, bool drawFallback)
 
         cairo_restore(cr);
 
-        int n = static_cast<int>(m_cards.size());
-        float contentSpan = horiz
-            ? float(kPad * 2 + n * kCardW + std::max(0, n - 1) * kCardGap)
-            : float(kPad * 2 + n * kCardH + std::max(0, n - 1) * kCardGap);
         float viewSpan = horiz ? float(m_cardAreaW) : float(m_cardAreaH);
-        float maxScroll = std::max(0.0f, contentSpan - viewSpan);
+        float maxScroll = maxScrollOffset();
+        float contentSpan = viewSpan + maxScroll;
         if (maxScroll > 1.0f) {
             double track = double(viewSpan) - 28.0;
             double thumb = std::max(32.0, track * (double(viewSpan) / double(contentSpan)));
@@ -1043,7 +1070,10 @@ void WindowPreviewPopup::render() {
         m_alpha = expApproach(m_alpha, 1.0f, 20.0f, dt, 0.006f, containerMoving);
     }
 
-    m_scrollSpring.step(m_targetScrollPx, 0.30f, 0.72f, dt, 0.35f, 1.5f, contentMoving);
+    const float priorScroll = m_scrollSpring.val;
+    m_scrollSpring.step(m_targetScrollPx, 0.28f, 0.85f, dt, 0.35f, 1.5f, contentMoving);
+    hitTest(m_mouseX, m_mouseY, m_hoveredCard, m_hoveredCloseCard);
+    if (priorScroll != m_scrollSpring.val && !m_closing) syncThumbnailStreams();
 
     for (size_t i = 0; i < m_cards.size(); ++i) {
         float tgtHov = (static_cast<int>(i) == m_hoveredCard) ? 1.0f : 0.0f;
@@ -1145,6 +1175,7 @@ void WindowPreviewPopup::render() {
     }
 
     GlassPillDraw card{pillX, pillY, pillW, pillH, optics.corner_radius, float(alpha)};
+    m_transform = {pillX, pillY, scaleX, scaleY};
     GlassUiDraw uiDraw{pillX, pillY, pillW, pillH, float(alpha)};
     if (!m_glass.renderFrame(optics, &card, 1, useGlass, &uiDraw)) closeImmediate();
     m_needsRedraw = false;

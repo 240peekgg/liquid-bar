@@ -14,6 +14,8 @@ namespace liquiddock {
 inline constexpr double kMenuRowH = 28.0;
 inline constexpr double kMenuSepH = 9.0;
 inline constexpr double kMenuPadY = 6.0;
+inline constexpr double kMenuWidth = 196.0;
+inline constexpr double kMaxMenuHeight = 2 * kMenuPadY + 6 * kMenuRowH + 2 * kMenuSepH;
 
 inline std::string truncateUtf8Label(const std::string &s, size_t maxChars = 42) {
     size_t count = 0;

@@ -40,22 +40,6 @@ void convertRowToRgba(const uint8_t *src, uint8_t *dst, int count, uint32_t spaF
     }
 }
 
-uint64_t quickSampleHash(const uint8_t *rgba, int w, int h) {
-    if (!rgba || w <= 0 || h <= 0) return 0;
-    uint64_t hval = 14695981039346656037ULL;
-    const int stepX = std::max(1, w / 16);
-    const int stepY = std::max(1, h / 8);
-    for (int y = stepY / 2; y < h; y += stepY) {
-        for (int x = stepX / 2; x < w; x += stepX) {
-            const uint8_t *p = rgba + (static_cast<size_t>(y) * w + x) * 4;
-            uint32_t px = (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | uint32_t(p[2]);
-            hval ^= px;
-            hval *= 1099511628211ULL;
-        }
-    }
-    return hval;
-}
-
 } // namespace
 
 BackdropCapture::BackdropCapture() {
@@ -306,7 +290,7 @@ bool BackdropCapture::init(zkde_screencast_unstable_v1 *screencast, int screenW,
                   << (m_outputName.empty() ? "" : (" " + m_outputName)) << ")\n";
         startStream(m_desktopSlot, m_desktopUuid, RectI{m_outputX, m_outputY, m_screenW, m_screenH});
     } else {
-        m_desktopNeedsReconnect.store(true, std::memory_order_relaxed);
+        m_desktopSlot.needsReconnect.store(true, std::memory_order_relaxed);
     }
     return true;
 }
@@ -314,19 +298,22 @@ bool BackdropCapture::init(zkde_screencast_unstable_v1 *screencast, int screenW,
 void BackdropCapture::setMonitor(const std::string &outputName, int outputX, int outputY, int screenW, int screenH) {
     bool changed = (m_outputName != outputName || m_outputX != outputX || m_outputY != outputY ||
                     (screenW > 0 && m_screenW != screenW) || (screenH > 0 && m_screenH != screenH));
-    m_outputName = outputName;
-    m_outputX = outputX;
-    m_outputY = outputY;
-    if (screenW > 0) m_screenW = screenW;
-    if (screenH > 0) m_screenH = screenH;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_outputName = outputName;
+        m_outputX = outputX;
+        m_outputY = outputY;
+        if (screenW > 0) m_screenW = screenW;
+        if (screenH > 0) m_screenH = screenH;
+    }
     if (changed && m_screencast && m_pwLoop) {
-        m_desktopNeedsReconnect.store(true, std::memory_order_relaxed);
+        m_desktopSlot.needsReconnect.store(true, std::memory_order_relaxed);
         ensureDesktopStream();
     }
 }
 
 bool BackdropCapture::hasDesktopStream() const {
-    if (!m_desktopSlot.wlStream || m_desktopNeedsReconnect.load(std::memory_order_relaxed)) {
+    if (!m_desktopSlot.wlStream || m_desktopSlot.needsReconnect.load(std::memory_order_relaxed)) {
         return false;
     }
     std::lock_guard<std::mutex> lk(m_mutex);
@@ -344,7 +331,7 @@ void BackdropCapture::ensureDesktopStream() {
 
     stopStream(m_desktopSlot);
     m_desktopUuid = uuid;
-    m_desktopNeedsReconnect.store(false, std::memory_order_relaxed);
+    m_desktopSlot.needsReconnect.store(false, std::memory_order_relaxed);
     std::cerr << "[liquid-dock] Re-acquired desktop wallpaper UUID=" << m_desktopUuid
               << " (" << m_screenW << "x" << m_screenH << "+" << m_outputX << "+" << m_outputY << ")\n";
     startStream(m_desktopSlot, m_desktopUuid, RectI{m_outputX, m_outputY, m_screenW, m_screenH});
@@ -387,7 +374,6 @@ void BackdropCapture::setDockPaused(bool paused) {
                 recropOverlayFromRawLocked(m_overlaySlots[i]);
             }
         }
-        m_lastFrameHash = 0;
         compositeBackdropLocked();
     }
 }
@@ -399,6 +385,9 @@ void BackdropCapture::setCaptureRect(const RectI &screenRect) {
         return;
     }
     m_captureRect = screenRect;
+    for (auto &slot : m_overlaySlots) {
+        if (slot.cropOnly) slot.needsReconnect = true;
+    }
     if (m_captureRect.w <= 0 || m_captureRect.h <= 0) return;
 
     bool haveAny = false;
@@ -413,7 +402,6 @@ void BackdropCapture::setCaptureRect(const RectI &screenRect) {
         }
     }
     if (haveAny) {
-        m_lastFrameHash = 0;
         compositeBackdropLocked();
     }
 }
@@ -422,6 +410,11 @@ void BackdropCapture::setLauncherCaptureRect(const RectI &screenRect, bool activ
     std::lock_guard<std::mutex> lk(m_mutex);
     m_launcherRect = screenRect;
     m_launcherActive = active;
+    if (active) {
+        for (auto &slot : m_overlaySlots) {
+            if (slot.cropOnly) slot.needsReconnect = true;
+        }
+    }
     if (!active) {
         m_launcherDesktopRgba.clear();
         m_launcherDeskW = m_launcherDeskH = 0;
@@ -472,16 +465,11 @@ void BackdropCapture::setOverlayWindows(const std::vector<WindowStreamTarget> &t
     bool changed = false;
     for (int i = 0; i < kMaxOverlays; ++i) {
         if (m_overlaySlots[i].uuid.empty()) continue;
-        bool stillWanted = std::any_of(activeTargets.begin(), activeTargets.end(),
-                                       [&](const WindowStreamTarget &t) { return t.uuid == m_overlaySlots[i].uuid; });
-        if (!stillWanted) {
-            stopStream(m_overlaySlots[i]);
-            std::lock_guard<std::mutex> lk(m_mutex);
-            m_overlaySlots[i].valid = false;
-            m_overlaySlots[i].croppedRgba.clear();
-            m_overlaySlots[i].rawRgba.clear();
-            m_overlaySlots[i].rawW = 0;
-            m_overlaySlots[i].rawH = 0;
+        auto &slot = m_overlaySlots[i];
+        auto target = std::find_if(activeTargets.begin(), activeTargets.end(),
+                                   [&](const auto &t) { return t.uuid == slot.uuid; });
+        if (target == activeTargets.end()) {
+            stopStream(slot);
             changed = true;
         }
     }
@@ -499,13 +487,22 @@ void BackdropCapture::setOverlayWindows(const std::vector<WindowStreamTarget> &t
             }
         }
         if (slotIdx >= 0) {
-            std::lock_guard<std::mutex> lk(m_mutex);
             auto &slot = m_overlaySlots[slotIdx];
-            bool moved = (slot.windowGeo.x != t.geo.x || slot.windowGeo.y != t.geo.y ||
-                          slot.windowGeo.w != t.geo.w || slot.windowGeo.h != t.geo.h);
-            slot.windowGeo = t.geo;
-            if (moved && !slot.rawRgba.empty()) {
-                recropOverlayFromRawLocked(slot);
+            bool restart = false;
+            {
+                std::lock_guard<std::mutex> lk(m_mutex);
+                bool moved = slot.windowGeo.x != t.geo.x || slot.windowGeo.y != t.geo.y ||
+                             slot.windowGeo.w != t.geo.w || slot.windowGeo.h != t.geo.h;
+                slot.windowGeo = t.geo;
+                restart = slot.cropOnly && (moved || m_launcherActive || slot.needsReconnect);
+                if (moved && !slot.rawRgba.empty()) {
+                    recropOverlayFromRawLocked(slot);
+                    changed = true;
+                }
+            }
+            if (restart) {
+                stopStream(slot);
+                startStream(slot, t.uuid, t.geo);
                 changed = true;
             }
         } else {
@@ -533,10 +530,21 @@ void BackdropCapture::setOverlayWindows(const std::vector<WindowStreamTarget> &t
             changed = true;
         }
         if (changed) {
-            m_lastFrameHash = 0;
             compositeBackdropLocked();
             if (m_launcherActive) compositeLauncherLocked();
         }
+    }
+}
+
+// Called on the Wayland thread by the existing desktop retry timer. Never
+// destroy a PipeWire stream from inside its own state callback.
+void BackdropCapture::retryFailedOverlays() {
+    for (auto &slot : m_overlaySlots) {
+        if (slot.uuid.empty() || !slot.needsReconnect) continue;
+        const auto uuid = slot.uuid;
+        const auto geo = slot.windowGeo;
+        stopStream(slot);
+        startStream(slot, uuid, geo);
     }
 }
 
@@ -545,9 +553,9 @@ void BackdropCapture::startStream(StreamSlot &slot, const std::string &uuid, con
     slot.uuid = uuid;
     slot.windowGeo = winGeo;
     slot.valid = false;
+    slot.needsReconnect = false;
     if (!slot.isOverlay) {
         m_desktopStartTime = std::chrono::steady_clock::now();
-        m_desktopNeedsReconnect.store(false, std::memory_order_relaxed);
     }
 
     slot.wlStream = zkde_screencast_unstable_v1_stream_window(
@@ -558,9 +566,7 @@ void BackdropCapture::startStream(StreamSlot &slot, const std::string &uuid, con
             auto *s = static_cast<StreamSlot *>(data);
             std::lock_guard<std::mutex> lk(s->owner->m_mutex);
             s->valid = false;
-            if (!s->isOverlay) {
-                s->owner->m_desktopNeedsReconnect.store(true, std::memory_order_relaxed);
-            }
+            s->needsReconnect = true;
         },
         .created = [](void *data, zkde_screencast_stream_unstable_v1 *, uint32_t node) {
             auto *s = static_cast<StreamSlot *>(data);
@@ -586,6 +592,9 @@ void BackdropCapture::stopStream(StreamSlot &slot) {
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         slot.valid = false;
+        slot.cropOnly = false;
+        slot.lastProcess = {};
+        slot.frameW = slot.frameH = 0;
         slot.croppedRgba.clear();
         slot.cropW = 0;
         slot.cropH = 0;
@@ -596,7 +605,10 @@ void BackdropCapture::stopStream(StreamSlot &slot) {
 }
 
 void BackdropCapture::attachPipeWireStream(StreamSlot &slot, uint32_t nodeId) {
-    if (!m_pwLoop || nodeId == 0) return;
+    if (!m_pwLoop || nodeId == 0) {
+        slot.needsReconnect = true;
+        return;
+    }
     slot.nodeId = nodeId;
 
     pw_thread_loop_lock(m_pwLoop);
@@ -609,9 +621,9 @@ void BackdropCapture::attachPipeWireStream(StreamSlot &slot, uint32_t nodeId) {
         .version = PW_VERSION_STREAM_EVENTS,
         .state_changed = [](void *data, enum pw_stream_state oldState, enum pw_stream_state state, const char *) {
             auto *s = static_cast<StreamSlot *>(data);
-            if (!s->isOverlay && (state == PW_STREAM_STATE_ERROR ||
-                                  (oldState == PW_STREAM_STATE_STREAMING && state == PW_STREAM_STATE_UNCONNECTED))) {
-                s->owner->m_desktopNeedsReconnect.store(true, std::memory_order_relaxed);
+            if (state == PW_STREAM_STATE_ERROR ||
+                (oldState != PW_STREAM_STATE_UNCONNECTED && state == PW_STREAM_STATE_UNCONNECTED)) {
+                s->needsReconnect = true;
             }
         },
         .param_changed = [](void *data, uint32_t id, const spa_pod *param) {
@@ -663,12 +675,15 @@ void BackdropCapture::attachPipeWireStream(StreamSlot &slot, uint32_t nodeId) {
             SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&defSize, &minSize, &maxSize),
             SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&defFps, &minFps, &maxFps)));
 
-        pw_stream_connect(
+        int result = pw_stream_connect(
             slot.pwStream,
             PW_DIRECTION_INPUT,
             nodeId,
             static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS),
             params, 1);
+        if (result < 0) slot.needsReconnect = true;
+    } else {
+        slot.needsReconnect = true;
     }
 
     pw_thread_loop_unlock(m_pwLoop);
@@ -683,6 +698,7 @@ void BackdropCapture::onStreamParamChanged(StreamSlot &slot, uint32_t id, const 
 
     {
         std::lock_guard<std::mutex> lk(m_mutex);
+        slot.lastProcess = {};
         slot.videoFormat = info.format;
         slot.frameW = static_cast<int>(info.size.width);
         slot.frameH = static_cast<int>(info.size.height);
@@ -713,19 +729,19 @@ void BackdropCapture::onStreamProcess(StreamSlot &slot) {
     const bool dockPaused = m_dockPaused.load(std::memory_order_relaxed);
 
     int fps = m_maxFps.load(std::memory_order_relaxed);
-    if (slot.valid) {
+    if (slot.lastProcess != std::chrono::steady_clock::time_point{}) {
         auto minInterval = std::chrono::microseconds(1000000 / std::max(10, fps));
         if ((now - slot.lastProcess) + std::chrono::microseconds(500) < minInterval) {
             pw_stream_queue_buffer(slot.pwStream, pwBuf);
             return;
         }
     }
-    slot.lastProcess = now;
 
     spa_buffer *spaBuf = pwBuf->buffer;
     if (spaBuf && spaBuf->n_datas > 0 && spaBuf->datas[0].data && spaBuf->datas[0].chunk) {
-        const auto *srcBase = static_cast<const uint8_t *>(spaBuf->datas[0].data) + spaBuf->datas[0].chunk->offset;
-        int stride = spaBuf->datas[0].chunk->stride;
+        const auto &plane = spaBuf->datas[0];
+        const auto &chunk = *plane.chunk;
+        const int stride = chunk.stride;
 
         std::lock_guard<std::mutex> lk(m_mutex);
         if (dockPaused && !m_launcherActive && slot.isOverlay) {
@@ -734,7 +750,11 @@ void BackdropCapture::onStreamProcess(StreamSlot &slot) {
         }
         int fw = slot.frameW;
         int fh = slot.frameH;
-        if (fw > 0 && fh > 0 && stride >= fw * 4) {
+        if (fw > 0 && fh > 0 && stride >= fw * 4 && chunk.offset <= plane.maxsize &&
+            static_cast<size_t>(fh - 1) * stride + fw * 4 <= plane.maxsize - chunk.offset &&
+            chunk.size > 0 && !(chunk.flags & SPA_CHUNK_FLAG_CORRUPTED)) {
+            const auto *srcBase = static_cast<const uint8_t *>(plane.data) + chunk.offset;
+            slot.lastProcess = now;
             if (!slot.isOverlay) {
                 // Desktop wallpaper stream: cache full raw RGBA so static (damage-driven) wallpapers
                 // remain available whenever the launcher opens, the dock resizes, or notifications appear.
@@ -778,9 +798,18 @@ void BackdropCapture::onStreamProcess(StreamSlot &slot) {
             }
 
             if (m_captureRect.w > 0 && m_captureRect.h > 0) {
-                // Cache raw RGBA for overlay window so fast 240Hz dragging & launcher opening recrop instantly
+                // A monitor-sized, unscaled frame only needs the rows behind
+                // the dock. A popup or geometry change requests a fresh frame,
+                // including when a paused game no longer sends damage.
+                const auto &geo = slot.windowGeo;
+                const auto &rect = m_captureRect;
                 size_t rawBytes = static_cast<size_t>(fw) * fh * 4;
-                if (rawBytes <= 32u * 1024u * 1024u) {
+                const bool coversDock = geo.w == fw && geo.h == fh &&
+                    geo.x <= rect.x && geo.y <= rect.y &&
+                    geo.x + fw >= rect.x + rect.w && geo.y + fh >= rect.y + rect.h;
+                slot.cropOnly = coversDock && !m_launcherActive && geo.x == m_outputX &&
+                    geo.y == m_outputY && fw == m_screenW && fh == m_screenH;
+                if (!slot.cropOnly && rawBytes <= 32u * 1024u * 1024u) {
                     if (slot.rawW != fw || slot.rawH != fh || slot.rawRgba.size() != rawBytes) {
                         slot.rawW = fw;
                         slot.rawH = fh;
@@ -798,7 +827,9 @@ void BackdropCapture::onStreamProcess(StreamSlot &slot) {
                     return;
                 }
 
-                // Fallback path for huge (>32MB) overlay windows: direct crop into m_captureRect
+                slot.rawRgba.clear();
+                slot.rawW = slot.rawH = 0;
+                // Direct crop also bounds memory use for frames above 32 MiB.
                 const RectI cap = m_captureRect;
                 RectI wgeo = slot.windowGeo;
                 int srcOffsetX = 0;
@@ -814,7 +845,7 @@ void BackdropCapture::onStreamProcess(StreamSlot &slot) {
                     slot.cropW = cap.w;
                     slot.cropH = cap.h;
                     slot.croppedRgba.assign(static_cast<size_t>(cap.w) * cap.h * 4, 0);
-                } else {
+                } else if (!coversDock) {
                     std::memset(slot.croppedRgba.data(), 0, slot.croppedRgba.size());
                 }
 
@@ -1140,17 +1171,11 @@ void BackdropCapture::compositeBackdropLocked() {
     if (w <= 0 || h <= 0) return;
 
     size_t bytes = static_cast<size_t>(w) * h * 4;
-    if (m_compW != w || m_compH != h || m_compositedRgba.size() != bytes) {
-        m_compW = w;
-        m_compH = h;
-        m_compositedRgba.assign(bytes, 0);
-        m_lastFrameHash = 0;
-    }
-
+    m_nextFrame.resize(bytes);
     if (m_desktopSlot.valid && m_desktopSlot.cropW == w && m_desktopSlot.cropH == h) {
-        std::memcpy(m_compositedRgba.data(), m_desktopSlot.croppedRgba.data(), bytes);
+        std::memcpy(m_nextFrame.data(), m_desktopSlot.croppedRgba.data(), bytes);
     } else {
-        std::memset(m_compositedRgba.data(), 0, bytes);
+        std::memset(m_nextFrame.data(), 0, bytes);
     }
 
     for (int slotIdx : m_overlayZOrder) {
@@ -1158,7 +1183,7 @@ void BackdropCapture::compositeBackdropLocked() {
         const auto &slot = m_overlaySlots[slotIdx];
         if (!slot.valid || slot.cropW != w || slot.cropH != h) continue;
         const uint8_t *ov = slot.croppedRgba.data();
-        uint8_t *dst = m_compositedRgba.data();
+        uint8_t *dst = m_nextFrame.data();
         size_t pxCount = static_cast<size_t>(w) * h;
         for (size_t i = 0; i < pxCount; ++i) {
             uint8_t a = ov[i * 4 + 3];
@@ -1177,12 +1202,12 @@ void BackdropCapture::compositeBackdropLocked() {
         }
     }
 
-    // Skip GPU upload & redraw when backdrop pixels haven't changed
-    uint64_t hval = quickSampleHash(m_compositedRgba.data(), w, h);
-    if (hval == m_lastFrameHash && m_generation.load(std::memory_order_relaxed) > 0) {
-        return;
-    }
-    m_lastFrameHash = hval;
+    // A sparse sample misses small changes such as a caret or progress
+    // indicator. Compare the visible crop and publish by swapping buffers.
+    if (m_compW == w && m_compH == h && m_nextFrame == m_compositedRgba) return;
+    m_compW = w;
+    m_compH = h;
+    m_compositedRgba.swap(m_nextFrame);
     m_generation.fetch_add(1, std::memory_order_release);
     signalNotify();
 }

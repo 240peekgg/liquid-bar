@@ -33,6 +33,7 @@ struct PreviewWindowEntry {
     std::string iconName;
     bool active = false;
     bool minimized = false;
+    bool operator==(const PreviewWindowEntry &) const = default;
 };
 
 class WindowPreviewPopup {
@@ -44,7 +45,7 @@ public:
     WindowPreviewPopup();
     ~WindowPreviewPopup();
 
-    void open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell,
+    void open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell, wl_output *output,
               zkde_screencast_unstable_v1 *screencast, AppCatalog *catalog, BackdropCapture *backdrop,
               const DockConfig *config, int screenW, int screenH, int edgeMarginPx, int refreshHz,
               const std::string &appId, int anchorPrimaryPx,
@@ -103,6 +104,7 @@ private:
     static constexpr int kMaxLiveThumbs = 6;
 
     void computeGeometryAndPlace();
+    float maxScrollOffset() const;
     void syncThumbnailStreams();
     void startThumbStream(ThumbSlot &slot, const std::string &uuid);
     void stopThumbStream(ThumbSlot &slot);
@@ -163,6 +165,7 @@ private:
     std::vector<CardState> m_cards;
     Spring1D m_scrollSpring{0.0f, 0.0f};
     float m_targetScrollPx = 0.0f;
+    PopupTransform m_transform;
     int m_hoveredCard = -1;
     int m_hoveredCloseCard = -1;
     double m_mouseX = -1000.0;

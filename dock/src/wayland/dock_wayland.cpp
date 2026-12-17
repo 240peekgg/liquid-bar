@@ -459,7 +459,7 @@ void DockApp::updateFullscreenState() {
     // If the occluding context ended (fullscreen exited, or maximized app restored/closed), exit peek automatically
     const bool peekContextActive = m_peekForFullscreen
         ? occ.fullscreenActive
-        : (occ.maximizedActive || m_config.auto_hide);
+        : !m_showingDesktop && ((occ.maximizedActive && m_config.dodge_maximized) || m_config.auto_hide);
     if (m_fullscreenPeek && !peekContextActive) {
         m_fullscreenActive = occ.fullscreenActive;
         m_maximizedActive = occ.maximizedActive;
@@ -874,8 +874,9 @@ void DockApp::reconfigureLayerSurface(bool force) {
     // Include m_config.margin_edge INSIDE the surface so:
     // 1) Auto-hide / dodge-maximized hot-edge strip touches the actual screen edge (0px gap!)
     // 2) Hide slide glides completely past the monitor edge without mid-air clipping!
-    float maxIcon = m_config.icon_size * m_config.magnification;
-    float crossSpan = maxIcon + m_config.padding_y * 2.0f + m_config.margin_edge + 148.0f;
+    float crossSpan = dockCrossSpan(m_config.icon_size, m_config.magnification,
+                                    m_config.padding_y, m_config.margin_edge,
+                                    isHorizontal() ? kMaxMenuHeight : kMenuWidth);
 
     uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
     int marginKey = static_cast<int>(std::round(m_config.margin_edge));
@@ -985,7 +986,7 @@ bool DockApp::updateInputRegion() {
         // Mode 0: Completely click-through when hidden under fullscreen game/video
         key.mode = 0;
     } else if (m_visibility < 0.08f && !m_fullscreenPeek && !menuInteractive &&
-               (m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized))) {
+               dodgeEnabled()) {
         // Mode 1: Generous hot-edge reveal strip flush with the REAL monitor edge!
         key.mode = 1;
         if (m_config.position == DockPosition::Bottom) {

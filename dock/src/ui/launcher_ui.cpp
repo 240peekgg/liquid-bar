@@ -191,7 +191,7 @@ RectI AppLauncher::computeScreenRect() const {
     return RectI{(m_screenW - m_width) / 2, m_screenH - m_height - m_edgeMargin, m_width, m_height};
 }
 
-void AppLauncher::toggle(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell,
+void AppLauncher::toggle(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell, wl_output *output,
                          AppCatalog *catalog, BackdropCapture *backdrop, const DockConfig *config,
                          int screenW, int screenH, int edgeMarginPx, int refreshHz,
                          IsPinnedFn isPinned, TogglePinFn togglePin, OnClosedFn onClosed) {
@@ -206,12 +206,12 @@ void AppLauncher::toggle(wl_display *display, wl_compositor *compositor, zwlr_la
             requestClose();
         }
     } else {
-        open(display, compositor, layerShell, catalog, backdrop, config, screenW, screenH, edgeMarginPx, refreshHz,
+        open(display, compositor, layerShell, output, catalog, backdrop, config, screenW, screenH, edgeMarginPx, refreshHz,
              std::move(isPinned), std::move(togglePin), std::move(onClosed));
     }
 }
 
-void AppLauncher::open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell,
+void AppLauncher::open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell, wl_output *output,
                        AppCatalog *catalog, BackdropCapture *backdrop, const DockConfig *config,
                        int screenW, int screenH, int edgeMarginPx, int refreshHz,
                        IsPinnedFn isPinned, TogglePinFn togglePin, OnClosedFn onClosed) {
@@ -259,9 +259,10 @@ void AppLauncher::open(wl_display *display, wl_compositor *compositor, zwlr_laye
     m_lastTime = std::chrono::steady_clock::now();
     refilter();
 
+    m_transform = {};
     m_surface = wl_compositor_create_surface(compositor);
     m_layerSurface = zwlr_layer_shell_v1_get_layer_surface(
-        layerShell, m_surface, nullptr, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "liquid-launcher");
+        layerShell, m_surface, output, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "liquid-launcher");
     zwlr_layer_surface_v1_add_listener(m_layerSurface, &kLauncherLayerListener, this);
     zwlr_layer_surface_v1_set_keyboard_interactivity(
         m_layerSurface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
@@ -282,7 +283,7 @@ void AppLauncher::open(wl_display *display, wl_compositor *compositor, zwlr_laye
     m_glass.init(m_display, m_surface, m_width, m_height);
 
     if (m_backdrop) {
-        m_backdrop->setLauncherCaptureRect(computeScreenRect(), true);
+        m_backdrop->setLauncherCaptureRect(m_backdrop->globalRect(computeScreenRect()), true);
     }
 }
 
@@ -335,7 +336,7 @@ void AppLauncher::onLayerConfigure(uint32_t serial, uint32_t width, uint32_t hei
     if (height > 0) m_height = static_cast<int>(height);
     m_glass.resize(m_width, m_height);
     if (m_backdrop) {
-        m_backdrop->setLauncherCaptureRect(computeScreenRect(), true);
+        m_backdrop->setLauncherCaptureRect(m_backdrop->globalRect(computeScreenRect()), true);
     }
     m_configured = true;
     m_uiDirty = true;
@@ -409,6 +410,8 @@ void AppLauncher::refilter() {
     m_results.reserve(matches.size());
     for (const auto &m : matches) m_results.push_back(m.entry);
 
+    m_wheelScrolling = false;
+    m_hovered = -1;
     m_selected = m_results.empty() ? -1 : 0;
     m_scrollSpring.snap(0.0f);
     m_targetScrollPx = 0.0f;
@@ -506,6 +509,7 @@ void AppLauncher::onKey(xkb_keysym_t sym, const char *utf8, bool ctrlHeld) {
         return;
     }
     if (m_ctxOpen) closeRowContextMenu();
+    m_wheelScrolling = false;
 
     if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
         launchSelected();
@@ -598,12 +602,18 @@ void AppLauncher::onKey(xkb_keysym_t sym, const char *utf8, bool ctrlHeld) {
     }
 }
 
+int AppLauncher::rowAtPointer() const {
+    if (m_mouseX < 0 || m_mouseX > m_cardW || m_mouseY < kListTop ||
+        m_mouseY >= kListTop + kListViewH) return -1;
+    int idx = static_cast<int>(std::floor((m_mouseY - kListTop + m_scrollSpring.val) / kRowH));
+    return idx >= 0 && idx < static_cast<int>(m_results.size()) ? idx : -1;
+}
+
 void AppLauncher::onPointerMotion(double x, double y) {
-    const bool horiz = (m_position == DockPosition::Bottom || m_position == DockPosition::Top);
-    double ox = horiz ? double(kJellyMargin) : ((m_position == DockPosition::Right) ? double(kSlideHeadroom) : double(kJellyMargin));
-    double oy = horiz ? ((m_position == DockPosition::Top) ? double(kSlideHeadroom) : double(kJellyMargin)) : double(kJellyMargin);
-    double cx = x - ox;
-    double cy = y - oy;
+    double cx = m_transform.localX(x);
+    double cy = m_transform.localY(y);
+    m_pointerX = x;
+    m_pointerY = y;
     m_mouseX = cx;
     m_mouseY = cy;
 
@@ -625,8 +635,7 @@ void AppLauncher::onPointerMotion(double x, double y) {
     int prev = m_hovered;
     int prevPower = m_powerHover;
     if (cx >= 0.0 && cx <= m_cardW && cy >= kListTop && cy < kListTop + kListViewH) {
-        int idx = static_cast<int>(std::floor((cy - kListTop + double(m_scrollSpring.val)) / kRowH));
-        m_hovered = (idx >= 0 && idx < static_cast<int>(m_results.size())) ? idx : -1;
+        m_hovered = rowAtPointer();
         if (m_hovered >= 0) m_selected = m_hovered;
         m_powerHover = -1;
     } else {
@@ -640,6 +649,8 @@ void AppLauncher::onPointerMotion(double x, double y) {
 }
 
 void AppLauncher::onPointerLeave() {
+    m_mouseX = m_mouseY = m_pointerX = m_pointerY = -1;
+    m_wheelScrolling = false;
     if (m_hovered != -1 || m_powerHover != -1 || m_ctxHover != -1) {
         m_hovered = -1;
         m_powerHover = -1;
@@ -656,11 +667,9 @@ void AppLauncher::onPointerAxis(double deltaY) {
 
     // Smooth responsive scroll for both discrete wheel detents (~15.0) and touchpad gestures
     float deltaPx = static_cast<float>(deltaY) * 4.8f;
-    if (std::abs(deltaPx) < 12.0f && deltaY != 0.0) {
-        deltaPx = (deltaY > 0.0) ? 18.0f : -18.0f;
-    }
     float next = std::clamp(m_targetScrollPx + deltaPx, 0.0f, maxScroll);
     if (std::abs(next - m_targetScrollPx) > 0.25f) {
+        m_wheelScrolling = true;
         m_targetScrollPx = next;
         scheduleRender();
     }
@@ -668,6 +677,7 @@ void AppLauncher::onPointerAxis(double deltaY) {
 
 void AppLauncher::onPointerButton(uint32_t button, uint32_t state) {
     if (state != WL_POINTER_BUTTON_STATE_PRESSED || m_closing) return;
+    onPointerMotion(m_pointerX, m_pointerY);
 
     if (m_ctxOpen) {
         if (button == BTN_LEFT && m_ctxHover >= 0 &&
@@ -967,7 +977,12 @@ void AppLauncher::render() {
     }
 
     // Inertial spring scroll & elastic jelly selection droplet
-    m_scrollSpring.step(m_targetScrollPx, 0.28f, 0.76f, dt, 0.35f, 1.5f, contentMoving);
+    m_scrollSpring.step(m_targetScrollPx, 0.28f, 0.85f, dt, 0.35f, 1.5f, contentMoving);
+    if (m_wheelScrolling && !m_ctxOpen) {
+        m_hovered = rowAtPointer();
+        if (m_hovered >= 0) m_selected = m_hovered;
+        m_wheelScrolling = contentMoving;
+    }
     if (m_selected >= 0 && m_selected < static_cast<int>(m_results.size())) {
         float targetSelY = static_cast<float>(m_selected) * float(kRowH);
         if (m_selHighlightSpring.val < 0.0f) {
@@ -1057,6 +1072,7 @@ void AppLauncher::render() {
     }
 
     GlassPillDraw card{pillX, pillY, pillW, pillH, optics.corner_radius, float(alpha)};
+    m_transform = {pillX, pillY, scaleX, scaleY};
     GlassUiDraw uiDraw{pillX, pillY, pillW, pillH, float(alpha)};
     if (!m_glass.renderFrame(optics, &card, 1, useGlass, &uiDraw)) closeImmediate();
     m_needsRedraw = false;

@@ -6,16 +6,64 @@
 
 namespace liquiddock {
 
+bool DockApp::pointerInIconBand() const {
+    const float cursorCross = isHorizontal() ? float(m_mouseY) : float(m_mouseX);
+    const bool hoverActive = m_pointerInsideDock && !m_menuOpen && !m_dragging && m_visibility > 0.25f;
+
+    bool inCrossBand = false;
+    if (hoverActive && m_restPillW > 4.0f && m_restPillH > 4.0f) {
+        float magHead = m_config.icon_size * std::max(0.0f, m_config.magnification - 1.0f) + 14.0f;
+        switch (m_config.position) {
+            case DockPosition::Bottom:
+                inCrossBand = (cursorCross >= m_pillY - magHead && cursorCross <= float(m_surfaceH));
+                break;
+            case DockPosition::Top:
+                inCrossBand = (cursorCross >= 0.0f && cursorCross <= m_pillY + m_pillH + magHead);
+                break;
+            case DockPosition::Left:
+                inCrossBand = (cursorCross >= 0.0f && cursorCross <= m_pillX + m_pillW + magHead);
+                break;
+            case DockPosition::Right:
+                inCrossBand = (cursorCross >= m_pillX - magHead && cursorCross <= float(m_surfaceW));
+                break;
+        }
+    }
+
+    return inCrossBand;
+}
+
+// Input can arrive in batches between frames. Hit-test the displayed centers
+// at the latest pointer position, independently of the tooltip animation.
+int DockApp::itemUnderPointer() const {
+    if (!pointerInIconBand()) return -1;
+    const bool horiz = isHorizontal();
+    const float cursorPrimary = horiz ? float(m_mouseX) : float(m_mouseY);
+    int result = -1;
+    float bestDist = 1e9f;
+    for (size_t i = 0; i < m_items.size(); ++i) {
+        bool interactive = !m_items[i].removing && m_items[i].presenceSpring.val >= 0.35f;
+        float curPrimary = horiz ? m_items[i].cx : m_items[i].cy;
+        if (interactive) {
+            float dPrimary = std::abs(cursorPrimary - curPrimary);
+            float hitHalf = (m_items[i].drawSize + m_config.icon_spacing) * 0.56f;
+            if (dPrimary <= hitHalf && dPrimary < bestDist) {
+                bestDist = dPrimary;
+                result = static_cast<int>(i);
+            }
+        }
+    }
+    return result;
+}
+
 void DockApp::updateAnimations(float rawDt) {
     float dt = safeAnimDt(rawDt, m_animating, m_screenRefreshHz);
-    m_animClockSec += dt;
     bool stillMoving = false;
 
     const bool menuInteractive = m_menuOpen && !m_menuClosing;
     const bool fsSuppressed = (std::chrono::steady_clock::now() < m_suppressFsHideUntil);
     const bool fullscreenHide = m_fullscreenActive && m_config.hide_on_fullscreen && !m_fullscreenPeek && !fsSuppressed;
     const bool dodgeHide = !m_fullscreenPeek && !m_dragging &&
-                           (m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized)) &&
+                           dodgeEnabled() &&
                            !m_pointerInsideDock && !m_hideGraceActive && !menuInteractive &&
                            !m_launcher.isOpen() && !m_preview.isOpen();
     const bool shouldHide = fullscreenHide || dodgeHide;
@@ -46,6 +94,7 @@ void DockApp::updateAnimations(float rawDt) {
         m_menuAlpha = 0.0f;
         m_menuHoverAlpha = 0.0f;
     }
+    if (menuInteractive && m_pointerInsideDock) m_menuHover = menuItemAt(m_mouseX, m_mouseY);
     if (menuInteractive && m_menuHover >= 0 && m_menuHover < static_cast<int>(m_menuItems.size())) {
         float targetHY = static_cast<float>(kMenuPadY);
         for (int i = 0; i <= m_menuHover; ++i) {
@@ -101,8 +150,7 @@ void DockApp::updateAnimations(float rawDt) {
         m_lastDraggedId.clear();
     }
     if (m_dragging) {
-        updateDragReorder(dt);
-        stillMoving = true;
+        stillMoving |= updateDragReorder(dt);
     }
     // Never keep the dock spinning at 240Hz indefinitely just for an unread badge pulse;
     // the periodic 500ms timer ticks the subtle attention pulse with ~0% CPU instead!
@@ -123,51 +171,17 @@ void DockApp::updateAnimations(float rawDt) {
         m_uiDirty = true;
     }
 
-    // Hover & oscillation-free elastic magnification evaluated against unmagnified resting centers
-    m_hoveredIdx = -1;
     const bool horiz = isHorizontal();
     const float cursorPrimary = horiz ? float(m_mouseX) : float(m_mouseY);
-    const float cursorCross = horiz ? float(m_mouseY) : float(m_mouseX);
-    const bool hoverActive = m_pointerInsideDock && !menuInteractive && !m_dragging && m_visibility > 0.25f;
-
-    bool inCrossBand = false;
-    if (hoverActive && m_restPillW > 4.0f && m_restPillH > 4.0f) {
-        float magHead = m_config.icon_size * std::max(0.0f, m_config.magnification - 1.0f) + 14.0f;
-        switch (m_config.position) {
-            case DockPosition::Bottom:
-                inCrossBand = (cursorCross >= m_pillY - magHead && cursorCross <= float(m_surfaceH));
-                break;
-            case DockPosition::Top:
-                inCrossBand = (cursorCross >= 0.0f && cursorCross <= m_pillY + m_pillH + magHead);
-                break;
-            case DockPosition::Left:
-                inCrossBand = (cursorCross >= 0.0f && cursorCross <= m_pillX + m_pillW + magHead);
-                break;
-            case DockPosition::Right:
-                inCrossBand = (cursorCross >= m_pillX - magHead && cursorCross <= float(m_surfaceW));
-                break;
-        }
-    }
-
-    float bestDist = 1e9f;
+    const bool inCrossBand = pointerInIconBand();
     for (size_t i = 0; i < m_items.size(); ++i) {
         bool interactive = !m_items[i].removing && m_items[i].presenceSpring.val >= 0.35f;
         float restPrimary = horiz ? m_items[i].restCx : m_items[i].restCy;
-        float curPrimary = horiz ? m_items[i].cx : m_items[i].cy;
         float targetScale = 1.0f;
 
-        if (hoverActive && inCrossBand && interactive && m_config.magnification > 1.005f) {
+        if (inCrossBand && interactive && m_config.magnification > 1.005f) {
             targetScale = computeMagnificationScale(
                 cursorPrimary, restPrimary, m_config.magnification, m_config.magnification_radius);
-        }
-
-        if (hoverActive && inCrossBand && interactive) {
-            float dPrimary = std::abs(cursorPrimary - curPrimary);
-            float hitHalf = (m_items[i].drawSize + m_config.icon_spacing) * 0.56f;
-            if (dPrimary <= hitHalf && dPrimary < bestDist) {
-                bestDist = dPrimary;
-                m_hoveredIdx = static_cast<int>(i);
-            }
         }
 
         // Lively buoyant spring magnification (iOS/macOS glass bead elasticity!)
@@ -209,9 +223,14 @@ void DockApp::updateAnimations(float rawDt) {
     // Recompute layout immediately so tooltip tracking uses current-frame coordinates (zero 1-frame lag!)
     computeLayout();
 
+    m_hoveredIdx = itemUnderPointer();
+    if (m_hoveredIdx < 0 || m_items[m_hoveredIdx].id != m_previewDismissedId) {
+        m_previewDismissedId.clear();
+    }
+
     // Manage multi-window hover preview trigger (550ms intentional hover; instant switch when already open)
     if (m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size()) &&
-        !menuInteractive && !m_launcher.isOpen() && m_visibility > 0.55f &&
+        m_pressedId.empty() && m_previewDismissedId.empty() && !m_launcher.isOpen() && m_visibility > 0.55f &&
         !m_items[m_hoveredIdx].isLauncher && m_items[m_hoveredIdx].windowUuids.size() >= 2) {
         const std::string &hovId = m_items[m_hoveredIdx].id;
         disarmPreviewCloseTimer();
@@ -357,7 +376,7 @@ void DockApp::computeLayout() {
     // Combine real-time Liquid Glass jelly deformation from BOTH reveal spring AND width-morph spring!
     JellyScale visJelly = computeSignedJellyScale(m_visSpring.vel, 0.015f, 0.048f);
     JellyScale spanJelly = computeSignedJellyScale(m_pillSpanSpring.vel, 0.00050f, 0.052f);
-    float pillPrimary = std::max(40.0f, springPillPrimary * visJelly.perp);
+    float pillPrimary = std::max({40.0f, totalPrimary + m_config.padding_x, springPillPrimary * visJelly.perp});
     float jellyCross = std::max(28.0f, pillCross * visJelly.along * spanJelly.perp);
 
     // m_visSpring.val naturally overshoots ~1.07 on reveal so the dock bounces smoothly past rest!

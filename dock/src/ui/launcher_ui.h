@@ -30,13 +30,13 @@ public:
     AppLauncher() = default;
     ~AppLauncher();
 
-    void open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell,
+    void open(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell, wl_output *output,
               AppCatalog *catalog, BackdropCapture *backdrop, const DockConfig *config,
               int screenW, int screenH, int edgeMarginPx, int refreshHz,
               IsPinnedFn isPinned, TogglePinFn togglePin, OnClosedFn onClosed = {});
     void requestClose();
     void closeImmediate();
-    void toggle(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell,
+    void toggle(wl_display *display, wl_compositor *compositor, zwlr_layer_shell_v1 *layerShell, wl_output *output,
                 AppCatalog *catalog, BackdropCapture *backdrop, const DockConfig *config,
                 int screenW, int screenH, int edgeMarginPx, int refreshHz,
                 IsPinnedFn isPinned, TogglePinFn togglePin, OnClosedFn onClosed = {});
@@ -116,10 +116,14 @@ private:
     int m_selected = 0;
     Spring1D m_scrollSpring{0.0f, 0.0f};
     float m_targetScrollPx = 0.0f;
+    PopupTransform m_transform;
     Spring1D m_selHighlightSpring{-1.0f, 0.0f};
+    int rowAtPointer() const;
+    bool m_wheelScrolling = false;
     int m_hovered = -1;
     int m_powerHover = -1; // 0 = Сон, 1 = Перезагрузка, 2 = Завершение работы
     double m_mouseX = -1.0, m_mouseY = -1.0;
+    double m_pointerX = -1.0, m_pointerY = -1.0;
 
     // Right-click context menu inside launcher (Запустить / Закрепить в доке)
     bool m_ctxOpen = false;

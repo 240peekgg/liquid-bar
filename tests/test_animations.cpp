@@ -351,7 +351,25 @@ static void testJellyVolumePreservation() {
     std::printf("[PASS] testJellyVolumePreservation\n");
 }
 
+static void testPopupGeometry() {
+    PopupTransform beforeFirstFrame;
+    assert(beforeFirstFrame.localX(50) < 0 && beforeFirstFrame.localY(50) < 0);
+    for (double scale : {0.8, 1.0, 1.05}) {
+        PopupTransform popup{32, 17, scale, 1.0 / scale};
+        assert(std::abs(popup.localX(32 + 89 * scale) - 89) < 0.001);
+        assert(std::abs(popup.localY(17 + 125 / scale) - 125) < 0.001);
+        assert(popup.localX(31) < 0);
+    }
+    for (float menu : {196.f, 198.f}) {
+        for (float size : {24.f, 46.f, 96.f}) {
+            float span = dockCrossSpan(size, 1.42f, 8, 8, menu);
+            assert(span >= size + 16 + 8 + menu + 16);
+        }
+    }
+}
+
 int main() {
+    testPopupGeometry();
     testSafeDt();
     testExpApproachMonotonicAndRateIndependent();
     testSmoothItemAddRemoveReopen();

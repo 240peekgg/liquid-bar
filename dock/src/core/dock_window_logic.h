@@ -122,7 +122,7 @@ inline bool isWindowFullscreen(const WindowLogicInfo &w, int screenW, int screen
     //    monitor without setting the Wayland fullscreen bit and without being maximized.
     if (screenW > 0 && screenH > 0 &&
         w.w >= screenW - 2 && w.h >= screenH - 2 &&
-        w.x <= 2 && w.y <= 2) {
+        w.x <= 2 && w.y <= 2 && w.x + w.w >= screenW - 2 && w.y + w.h >= screenH - 2) {
         return true;
     }
 
@@ -144,15 +144,8 @@ struct ScreenOcclusionState {
     std::string fullscreenUuid;
 };
 
-// Computes whether a fullscreen or maximized window currently occludes the dock.
-// Rules:
-// - When showingDesktop (Meta+D) is active, NEVER report fullscreen or maximized occlusion.
-// - Fullscreen only hides the dock when the fullscreen window is actually in the foreground:
-//   * If an active visible window exists and is NOT fullscreen (e.g. Alt-Tab to a floating
-//     chat window over a fullscreen game), fullscreenActive is FALSE so the dock stays usable.
-//   * If no window has the Active bit (focus on dock/desktop/transition), check the topmost
-//     visible eligible window in stacking order.
-// - Maximized dodge is active whenever any visible non-minimized eligible window is maximized.
+// Use the same foreground window for both forms of occlusion. A floating
+// application can have a maximized browser or fullscreen game behind it.
 inline ScreenOcclusionState computeScreenOcclusion(
     const std::vector<WindowLogicInfo> &windows,
     const std::vector<std::string> &stackingOrder,
@@ -167,58 +160,30 @@ inline ScreenOcclusionState computeScreenOcclusion(
     std::unordered_map<std::string, const WindowLogicInfo *> byUuid;
     byUuid.reserve(windows.size());
 
-    const WindowLogicInfo *activeVisible = nullptr;
+    const WindowLogicInfo *fallback = nullptr;
     for (const auto &w : windows) {
-        if (!w.ready) continue;
-        if (w.state & WinState::Minimized) continue;
-        if (isIgnoredDockWindow(w)) continue;
-
+        if (!canCaptureBackdrop(w, {})) continue;
         byUuid[w.uuid] = &w;
-
-        if (w.state & WinState::Maximized) {
-            out.maximizedActive = true;
-        }
-        if (w.state & WinState::Active) {
-            // Prefer non-parent (top-level) or fullscreen active window if multiple report active transiently
-            if (!activeVisible || isWindowFullscreen(w, screenW, screenH)) {
-                activeVisible = &w;
-            }
+        if (!fallback || (w.state & WinState::Active) ||
+            (!(fallback->state & WinState::Active) && isWindowFullscreen(w, screenW, screenH))) {
+            fallback = &w;
         }
     }
 
-    if (activeVisible) {
-        if (isWindowFullscreen(*activeVisible, screenW, screenH)) {
-            out.fullscreenActive = true;
-            out.fullscreenUuid = activeVisible->uuid;
-        }
-    } else {
-        // No active window reported (e.g., focus on layer-shell overlay / peek shield):
-        // check topmost visible window in stacking order
-        const WindowLogicInfo *topmostVisible = nullptr;
-        for (auto it = stackingOrder.rbegin(); it != stackingOrder.rend(); ++it) {
-            auto found = byUuid.find(*it);
-            if (found != byUuid.end()) {
-                topmostVisible = found->second;
-                break;
-            }
-        }
-        if (topmostVisible) {
-            if (isWindowFullscreen(*topmostVisible, screenW, screenH)) {
-                out.fullscreenActive = true;
-                out.fullscreenUuid = topmostVisible->uuid;
-            }
-        } else {
-            // Fallback if stackingOrder hasn't arrived yet
-            for (const auto &[uuid, wp] : byUuid) {
-                if (isWindowFullscreen(*wp, screenW, screenH)) {
-                    out.fullscreenActive = true;
-                    out.fullscreenUuid = wp->uuid;
-                    break;
-                }
-            }
-        }
+    // KWin may briefly report several active windows or none during Alt+Tab.
+    const WindowLogicInfo *foreground = fallback;
+    for (auto it = stackingOrder.rbegin(); it != stackingOrder.rend(); ++it) {
+        auto found = byUuid.find(*it);
+        if (found == byUuid.end()) continue;
+        if ((fallback->state & WinState::Active) && !(found->second->state & WinState::Active)) continue;
+        foreground = found->second;
+        break;
     }
-
+    if (foreground) {
+        out.fullscreenActive = isWindowFullscreen(*foreground, screenW, screenH);
+        if (out.fullscreenActive) out.fullscreenUuid = foreground->uuid;
+        out.maximizedActive = !out.fullscreenActive && (foreground->state & WinState::Maximized);
+    }
     return out;
 }
 
@@ -359,7 +324,7 @@ inline std::string pickNextCycledWindowUuid(
         }
     }
     if (curIdx < 0) {
-        return stable.front();
+        return direction < 0 ? stable.back() : stable.front();
     }
     int n = static_cast<int>(stable.size());
     int step = (direction >= 0) ? 1 : -1;
@@ -396,6 +361,8 @@ inline int computeDragReorderTargetIdx(
     }
     if (groupStart < 0 || groupStart == groupEnd) return draggedIdx;
 
+    // Cross 60% of the distance to swap. The remaining 20% dead band
+    // around the midpoint prevents jitter when the pointer reverses.
     int target = draggedIdx;
     while (target > groupStart) {
         int prev = target - 1;
@@ -403,7 +370,7 @@ inline int computeDragReorderTargetIdx(
             --prev;
         }
         if (prev < groupStart) break;
-        if (dragPrimary < slots[prev].restCenter) {
+        if (dragPrimary <= 0.4f * slots[target].restCenter + 0.6f * slots[prev].restCenter) {
             target = prev;
         } else {
             break;
@@ -415,7 +382,7 @@ inline int computeDragReorderTargetIdx(
             ++next;
         }
         if (next > groupEnd) break;
-        if (dragPrimary > slots[next].restCenter) {
+        if (dragPrimary >= 0.4f * slots[target].restCenter + 0.6f * slots[next].restCenter) {
             target = next;
         } else {
             break;

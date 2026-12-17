@@ -198,11 +198,17 @@ private:
     int findItemIndexById(const std::string &id) const;
     void handleDockClick(int itemIdx, uint32_t button);
     void startDrag(int itemIdx);
-    void updateDragReorder(float dt);
+    bool updateDragReorder(float dt);
+    bool pointerInIconBand() const;
+    int itemUnderPointer() const;
+    bool dodgeEnabled() const {
+        return !m_showingDesktop && (m_config.auto_hide || (m_maximizedActive && m_config.dodge_maximized));
+    }
     void finishDrag();
     void openContextMenu(int itemIdx, double x, double y);
     void closeContextMenu();
-    void handleContextMenuClick(double x, double y);
+    int menuItemAt(double x, double y) const;
+    void handleContextMenuClick(int idx);
     cairo_surface_t *getDockIconSurface(const std::string &iconName, const std::string &label);
     void clearTintedIconCache();
 
@@ -316,7 +322,10 @@ private:
     bool m_previewCloseArmed = false;
     bool m_pointerInsidePreview = false;
     std::string m_previewPendingId;
+    std::string m_previewDismissedId;
     std::chrono::steady_clock::time_point m_lastScrollCycleTime{};
+    std::string m_scrollItemId;
+    double m_scrollDelta = 0;
 
     // Offscreen Cairo surface for crisp icons/labels/menus
     cairo_surface_t *m_uiSurface = nullptr;
@@ -336,7 +345,6 @@ private:
     bool m_needsRedraw = true;
     bool m_animating = false;
     bool m_itemsInitialized = false;
-    float m_animClockSec = 0.0f;
     InputRegionKey m_lastInputKey{};
 
     // Pointer & drag-to-reorder state
