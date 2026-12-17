@@ -445,6 +445,7 @@ void DockApp::render() {
             return;
         }
         m_hiddenCleared = true;
+        updateBackdropOverlayWindow();
         renderUiToCairo(false);
         m_lastUiHadFallback = false;
         m_uiDirty = true;
@@ -454,7 +455,10 @@ void DockApp::render() {
         m_needsRedraw = false;
         return;
     }
-    m_hiddenCleared = false;
+    if (m_hiddenCleared) {
+        m_hiddenCleared = false;
+        updateBackdropOverlayWindow();
+    }
 
     int bw = 0, bh = 0;
     if (m_backdrop.copyLatestFrame(m_backdropCopy, bw, bh, m_backdropGen)) {

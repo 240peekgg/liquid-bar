@@ -771,6 +771,12 @@ void DockApp::updateCaptureGeometry() {
 }
 
 void DockApp::updateBackdropOverlayWindow() {
+    if (!needsWindowBackdrop(m_showingDesktop, m_hiddenCleared, m_fullscreenPeek,
+                             m_launcher.isOpen() || m_preview.isOpen())) {
+        m_backdrop.setOverlayWindows({});
+        return;
+    }
+
     int surfX = 0, surfY = 0;
     switch (m_config.position) {
         case DockPosition::Bottom:
@@ -827,18 +833,8 @@ void DockApp::updateBackdropOverlayWindow() {
         }
     }
 
-    // Keep game surfaces out of PipeWire, including during a temporary Meta peek.
-    if (m_showingDesktop || (m_fullscreenActive && m_config.hide_on_fullscreen)) {
-        m_backdrop.setOverlayWindows({});
-        return;
-    }
-
-    auto isEligible = [&](const ManagedWindow &w) -> bool {
-        auto info = w.toLogicInfo();
-        info.x -= m_outputX;
-        info.y -= m_outputY;
-        if (!canCaptureBackdrop(info, m_config.hide_on_fullscreen, m_screenW, m_screenH)) return false;
-        return intersects(w.geo, checkRect);
+    auto isEligible = [&](const ManagedWindow &w) {
+        return intersects(w.geo, checkRect) && canCaptureBackdrop(w.toLogicInfo(), m_fullscreenUuid);
     };
 
     std::vector<WindowStreamTarget> targets;

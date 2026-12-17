@@ -129,9 +129,13 @@ inline bool isWindowFullscreen(const WindowLogicInfo &w, int screenW, int screen
     return false;
 }
 
-inline bool canCaptureBackdrop(const WindowLogicInfo &w, bool hideOnFullscreen, int width, int height) {
+inline bool needsWindowBackdrop(bool showingDesktop, bool dockHidden, bool peeking, bool popupOpen) {
+    return !showingDesktop && (!dockHidden || peeking || popupOpen);
+}
+
+inline bool canCaptureBackdrop(const WindowLogicInfo &w, const std::string &foregroundFullscreen) {
     if (!w.ready || (w.state & WinState::Minimized) || isIgnoredDockWindow(w)) return false;
-    return !hideOnFullscreen || !isWindowFullscreen(w, width, height);
+    return foregroundFullscreen.empty() || w.uuid == foregroundFullscreen;
 }
 
 struct ScreenOcclusionState {

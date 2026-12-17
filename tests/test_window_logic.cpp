@@ -256,15 +256,33 @@ static void testDragReorderBoundsAndSwaps() {
 }
 
 static void testGameBackdrop() {
-    auto game = makeWin("game", "game", WinState::Fullscreen, 0, 0, 1920, 1080);
-    assert(!canCaptureBackdrop(game, true, 1920, 1080));
-    assert(canCaptureBackdrop(game, false, 1920, 1080));
-    game.state = 0; // borderless game behind a floating window
-    assert(!canCaptureBackdrop(game, true, 1920, 1080));
-    game.state = WinState::Maximized;
-    assert(canCaptureBackdrop(game, true, 1920, 1080));
+    auto game = makeWin("game", "com.mojang.minecraft", WinState::Active | WinState::Fullscreen,
+                        0, 0, 2560, 1440);
+    auto chat = makeWin("chat", "telegram", 0, 600, 750, 900, 690);
+    auto occ = computeScreenOcclusion({chat, game}, {"chat", "game"}, false, 2560, 1440);
+    assert(occ.fullscreenUuid == game.uuid);
+    assert(canCaptureBackdrop(game, occ.fullscreenUuid));
+    assert(!canCaptureBackdrop(chat, occ.fullscreenUuid));
+
+    // Fully hidden -> Meta before the first frame -> visible -> hidden again.
+    assert(!needsWindowBackdrop(false, true, false, false));
+    assert(needsWindowBackdrop(false, true, true, false));
+    assert(needsWindowBackdrop(false, false, false, false));
+    assert(!needsWindowBackdrop(false, true, false, false));
+    assert(needsWindowBackdrop(false, true, false, true));
+    assert(!needsWindowBackdrop(true, false, true, true));
+
+    // Alt+Tab can leave a borderless game visible under a floating window.
+    game.state = 0;
+    chat.state = WinState::Active;
+    occ = computeScreenOcclusion({game, chat}, {"game", "chat"}, false, 2560, 1440);
+    assert(occ.fullscreenUuid.empty());
+    assert(canCaptureBackdrop(game, occ.fullscreenUuid));
+    assert(canCaptureBackdrop(chat, occ.fullscreenUuid));
     game.state = WinState::Minimized;
-    assert(!canCaptureBackdrop(game, false, 1920, 1080));
+    assert(!canCaptureBackdrop(game, occ.fullscreenUuid));
+    game.state = WinState::SkipTaskbar;
+    assert(!canCaptureBackdrop(game, occ.fullscreenUuid));
 }
 
 int main() {
