@@ -90,12 +90,22 @@ sudo apt install build-essential cmake ninja-build pkg-config \
 
 ---
 
+## Что меняется при установке
+
+Запускайте установщик **из сеанса Plasma 6 без sudo**. Для замены панели нужны Python 3, `busctl` и пользовательский `systemd`.
+
+По умолчанию обе версии установщика заменяют нижнюю панель с диспетчером задач KDE на Liquid Bar. Вместе с ней исчезают её системный лоток, часы и другие виджеты. При наведении на край экрана и после перезагрузки эта панель больше не появляется. Остальные панели и рабочий стол Plasma сохраняются.
+
+Перед заменой скрипт сохраняет раскладку, настройки Plasma, пользовательские файлы служб и автозапуска, а также состояние служб в `~/.config/liquid-dock-backup/`. Панель удаляется после запуска дока и проверки его процесса через D-Bus. При ошибке запуска она остаётся на месте.
+
+Чтобы оставить панель KDE, добавьте `--keep-plasma` к команде установки. Запуск отдельного бинарника не меняет панели.
+
 ## Готовые бинарники (без сборки)
 
 Скачай готовый архив из [GitHub Releases](https://github.com/240peekgg/liquid-bar/releases/latest) (x86_64, Arch / CachyOS, `glibc 2.44+` — для более старых дистрибутивов собери из исходников ниже):
 
 ```bash
-version=v1.1.5
+version=v1.1.6
 name="liquid-bar-$version-linux-x86_64"
 url="https://github.com/240peekgg/liquid-bar/releases/download/$version"
 curl -fLO "$url/$name.tar.gz"
@@ -136,13 +146,15 @@ ctest --test-dir build --output-on-failure
 
 ## Настройка KDE Plasma
 
-### 1. Скрыть или удалить стандартную нижнюю панель Plasma
+### 1. Переключение между Liquid Bar и панелью Plasma
+
+Если установлена предыдущая версия, запустите установщик из нового архива с флагом `--prebuilt`. Если уже запущена служба Liquid Dock, заменить нижнюю панель можно отдельно.
+
 ```bash
-./scripts/hide-plasma-panel.sh          # перевести панель Plasma в auto-hide
-./scripts/hide-plasma-panel.sh --remove # удалить нижнюю панель Plasma
+./scripts/hide-plasma-panel.sh --remove
 ```
 
-Для быстрого переключения между `liquid-dock` и стандартной панелью Plasma можно использовать `./scripts/toggle-dock.sh`.
+Команда `./scripts/toggle-dock.sh` переключает док и сохранённую панель. Для восстановления одной панели без остановки дока есть `./scripts/hide-plasma-panel.sh --restore`. Восстановление использует раскладку из резервной копии и сохраняет текущие настройки рабочего стола.
 
 ### 2. Уведомления (`liquid-notify`)
 `liquid-notify` регистрируется на D-Bus шине как `org.freedesktop.Notifications`.
@@ -194,7 +206,7 @@ ctest --test-dir build --output-on-failure
 ```bash
 ./scripts/uninstall.sh
 ```
-Скрипт остановит и удалит `systemd --user` юниты и бинарники из `~/.local/bin`, сохранив ваш конфиг в `~/.config/liquid-dock/config.ini`.
+Если установщик заменил панель KDE, скрипт сначала восстановит её. Затем он остановит и удалит `systemd --user` юниты и бинарники из `~/.local/bin`, сохранив ваш конфиг в `~/.config/liquid-dock/config.ini`.
 
 ---
 
@@ -202,7 +214,7 @@ ctest --test-dir build --output-on-failure
 
 ```text
 liquid-bar/
-├── CMakeLists.txt                   # Корневая сборка liquid_common + dock + notify + 4 юнит-теста
+├── CMakeLists.txt                   # Корневая сборка liquid_common + dock + notify + тесты
 ├── protocols/                       # Wayland / KDE XML-протоколы (генерируются один раз в common)
 ├── shaders/                         # Общие Vulkan GLSL -> SPIR-V шейдеры (blur, glass, snow, ui)
 ├── common/                          # Общая статическая библиотека libliquid_common
@@ -230,5 +242,5 @@ liquid-bar/
 │       └── render/                  # Вёрстка карточек, анимации и Liquid Glass рендер
 ├── systemd/                         # User-юниты liquid-dock.service и liquid-notify.service
 ├── scripts/                         # install.sh, uninstall.sh, hide-plasma-panel.sh, toggle-dock.sh (с бэкапом Plasma и systemd)
-└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection
+└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection, test_plasma_panel
 ```

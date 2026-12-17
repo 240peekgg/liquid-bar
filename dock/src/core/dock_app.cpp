@@ -125,7 +125,6 @@ bool DockApp::init() {
     setupHideGraceTimer();
     setupPreviewTimers();
     initCursor();
-    setupMetaShortcutWatcher();
     updateFullscreenState();
     rebuildItems();
     m_itemsInitialized = true;
@@ -146,7 +145,9 @@ bool DockApp::init() {
         m_backdrop.setClockSampleRect(RectI{m_outputX + (m_screenW - cw) / 2, m_outputY + cy, cw, ch});
     }
 
-    wl_display_roundtrip(m_display);
+    if (wl_display_roundtrip(m_display) < 0) return false;
+    // The installer waits for our D-Bus name before removing the Plasma panel.
+    setupMetaShortcutWatcher();
     return true;
 }
 

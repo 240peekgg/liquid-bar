@@ -469,6 +469,11 @@ void WindowPreviewPopup::startThumbStream(ThumbSlot &slot, const std::string &uu
         .created = [](void *data, zkde_screencast_stream_unstable_v1 *, uint32_t node) {
             auto *s = static_cast<ThumbSlot *>(data);
             s->owner->attachThumbPipeWire(*s, node);
+        },
+        .failed = [](void *data, zkde_screencast_stream_unstable_v1 *stream, const char *) {
+            auto *s = static_cast<ThumbSlot *>(data);
+            zkde_screencast_stream_unstable_v1_close(stream);
+            s->wlStream = nullptr;
         }
     };
     zkde_screencast_stream_unstable_v1_add_listener(slot.wlStream, &kListener, &slot);

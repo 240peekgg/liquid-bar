@@ -571,6 +571,12 @@ void BackdropCapture::startStream(StreamSlot &slot, const std::string &uuid, con
         .created = [](void *data, zkde_screencast_stream_unstable_v1 *, uint32_t node) {
             auto *s = static_cast<StreamSlot *>(data);
             s->owner->attachPipeWireStream(*s, node);
+        },
+        .failed = [](void *data, zkde_screencast_stream_unstable_v1 *stream, const char *) {
+            auto *s = static_cast<StreamSlot *>(data);
+            zkde_screencast_stream_unstable_v1_close(stream);
+            s->wlStream = nullptr;
+            s->needsReconnect = true;
         }
     };
     zkde_screencast_stream_unstable_v1_add_listener(slot.wlStream, &kListener, &slot);

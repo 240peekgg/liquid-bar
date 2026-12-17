@@ -15,6 +15,12 @@ add_subdirectory(notify)
 if(BUILD_TESTING)
     enable_testing()
 
+    find_program(PYTHON3_EXECUTABLE python3)
+    if(PYTHON3_EXECUTABLE)
+        add_test(NAME test_plasma_panel
+                 COMMAND "${PYTHON3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_plasma_panel.py")
+    endif()
+
     add_executable(test_animations tests/test_animations.cpp)
     target_include_directories(test_animations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/math")
     target_compile_options(test_animations PRIVATE -O2 -UNDEBUG -Wall -Wextra)
