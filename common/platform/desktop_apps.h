@@ -13,12 +13,18 @@ struct DesktopEntry {
     std::string icon;        // icon name or absolute path
     std::string exec;        // command line
     std::string wm_class;    // StartupWMClass (lowercased)
+    bool visible = true;
+    bool operator==(const DesktopEntry &) const = default;
     std::string desktopPath; // full path to .desktop file
 };
 
 class AppCatalog {
 public:
-    AppCatalog();
+    explicit AppCatalog(bool scanImmediately = true);
+    AppCatalog(const AppCatalog &) = delete;
+    AppCatalog &operator=(const AppCatalog &) = delete;
+    static std::vector<std::string> applicationDirs();
+    void swapIndex(AppCatalog &other);
     ~AppCatalog();
 
     void scan();
@@ -33,8 +39,8 @@ public:
                        const std::string &resourceName,
                        const std::string &title) const;
 
-    void launch(const DesktopEntry &entry) const;
-    void launchById(const std::string &appId) const;
+    void launch(const DesktopEntry &entry, int receiptFd) const;
+    void launchById(const std::string &appId, int receiptFd) const;
 
     cairo_surface_t *getIconSurface(const std::string &iconName, const std::string &fallbackLabel = "?");
     void clearIconCache();

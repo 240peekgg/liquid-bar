@@ -26,6 +26,11 @@ if(BUILD_TESTING)
     target_compile_options(test_animations PRIVATE -O2 -UNDEBUG -Wall -Wextra)
     add_test(NAME test_animations COMMAND test_animations)
 
+    add_executable(test_launcher_index tests/test_launcher_index.cpp)
+    target_link_libraries(test_launcher_index PRIVATE launcher_index)
+    target_compile_options(test_launcher_index PRIVATE -UNDEBUG -Wall -Wextra)
+    add_test(NAME test_launcher_index COMMAND test_launcher_index)
+
     add_executable(test_window_logic tests/test_window_logic.cpp)
     target_include_directories(test_window_logic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dock/src/core")
     target_compile_options(test_window_logic PRIVATE -O2 -UNDEBUG -Wall -Wextra)

@@ -49,6 +49,7 @@ struct ManagedWindow {
     std::string iconName;
     uint32_t state = 0;
     RectI geo{};
+    bool usageRecorded = false;
     bool ready = false;
     bool hasParent = false;
     int lastMinX = -1, lastMinY = -1, lastMinW = -1, lastMinH = -1;
@@ -230,7 +231,7 @@ private:
     bool m_running = true;
     bool m_hiddenCleared = false;
     DockConfig m_config;
-    AppCatalog m_catalog;
+    AppCatalog m_catalog{false};
     GlassSharedState *m_glassState = nullptr;
     uint64_t m_lastHeartbeat = 0;
     std::chrono::steady_clock::time_point m_lastHeartbeatTime{};

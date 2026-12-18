@@ -108,19 +108,6 @@ static void measureGrayText(cairo_t *cr, const char *text, const char *fontDesc,
     g_object_unref(layout);
 }
 
-std::string toLowerUtf8(const std::string &s) {
-    if (s.empty()) return {};
-    gchar *down = g_utf8_strdown(s.data(), static_cast<gssize>(s.size()));
-    if (!down) {
-        std::string out = s;
-        for (char &c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return out;
-    }
-    std::string out(down);
-    g_free(down);
-    return out;
-}
-
 void drawRoundedRect(cairo_t *cr, double x, double y, double w, double h, double r) {
     r = std::min(r, std::min(w, h) * 0.5);
     cairo_new_sub_path(cr);
@@ -249,15 +236,17 @@ void AppLauncher::open(wl_display *display, wl_compositor *compositor, zwlr_laye
     m_alpha = 0.0f;
     m_backdropGen = 0;
     m_query.clear();
-    m_selected = 0;
+    m_selected = m_results.empty() ? -1 : 0;
     m_scrollSpring.snap(0.0f);
     m_targetScrollPx = 0.0f;
-    m_selHighlightSpring.snap(-1.0f);
     m_hovered = -1;
     m_powerHover = -1;
     m_ctxOpen = false;
     m_lastTime = std::chrono::steady_clock::now();
-    refilter();
+    m_launchWhenReady = false;
+    m_wheelScrolling = false;
+    m_selHighlightSpring.snap(m_results.empty() ? -1.0f : 0.0f);
+    m_index.refresh();
 
     m_transform = {};
     m_surface = wl_compositor_create_surface(compositor);
@@ -323,6 +312,13 @@ void AppLauncher::closeImmediate() {
     m_closing = false;
     m_animating = false;
     m_ctxOpen = false;
+    m_launchWhenReady = false;
+    if (!m_query.empty()) {
+        m_query.clear();
+        refilter();
+    } else {
+        requestVisibleIcons(0);
+    }
     if (wasOpen && m_onClosed) {
         auto cb = std::move(m_onClosed);
         m_onClosed = {};
@@ -354,9 +350,8 @@ void AppLauncher::requestFrame(bool commit) {
 void AppLauncher::scheduleRender() {
     if (!isOpen() || !m_configured) return;
     m_needsRedraw = true;
-    if (!m_frameCallback) {
-        render();
-    }
+    // Merge keyboard, scroll and icon completions into one presentation.
+    requestFrame();
 }
 
 void AppLauncher::onFrameDone() {
@@ -374,48 +369,99 @@ void AppLauncher::onBackdropUpdated() {
 }
 
 void AppLauncher::refilter() {
+    m_index.search(m_query);
+    m_launchWhenReady = false;
+    m_waiting = true;
     m_results.clear();
-    if (!m_catalog) return;
-
-    std::string q = toLowerUtf8(m_query);
-    struct Scored {
-        const DesktopEntry *entry;
-        int score;
-    };
-    std::vector<Scored> matches;
-
-    for (const auto &e : m_catalog->entries()) {
-        if (e.name.empty() || e.exec.empty()) continue;
-        if (q.empty()) {
-            matches.push_back({&e, 0});
-            continue;
-        }
-        std::string ln = toLowerUtf8(e.name);
-        std::string lid = toLowerUtf8(e.id);
-        std::string lw = toLowerUtf8(e.wm_class);
-        if (ln.rfind(q, 0) == 0) {
-            matches.push_back({&e, 3});
-        } else if (ln.find(q) != std::string::npos) {
-            matches.push_back({&e, 2});
-        } else if (lid.find(q) != std::string::npos || lw.find(q) != std::string::npos) {
-            matches.push_back({&e, 1});
-        }
-    }
-
-    std::sort(matches.begin(), matches.end(), [](const Scored &a, const Scored &b) {
-        if (a.score != b.score) return a.score > b.score;
-        return toLowerUtf8(a.entry->name) < toLowerUtf8(b.entry->name);
-    });
-
-    m_results.reserve(matches.size());
-    for (const auto &m : matches) m_results.push_back(m.entry);
-
     m_wheelScrolling = false;
     m_hovered = -1;
-    m_selected = m_results.empty() ? -1 : 0;
+    m_selected = -1;
     m_scrollSpring.snap(0.0f);
     m_targetScrollPx = 0.0f;
-    m_selHighlightSpring.snap((m_selected >= 0) ? 0.0f : -1.0f);
+    m_selHighlightSpring.snap(-1.0f);
+}
+
+void AppLauncher::requestVisibleIcons(int first) {
+    m_iconFirst = first;
+    std::vector<LauncherRow> requests;
+    // The worker pops from the back. Prioritize visible rows over look-ahead.
+    int end = std::min(int(m_results.size()), first + kVisibleRows + 4);
+    for (int i = end - 1; i >= first; --i) {
+        if (!m_icons.contains(m_results[i].iconKey())) requests.push_back(m_results[i]);
+    }
+    m_index.loadIcons(std::move(requests));
+}
+
+bool AppLauncher::consumeUpdate(AppCatalog &catalog) {
+    auto update = m_index.take();
+    const bool catalogChanged = update.catalog && catalog.entries() != update.catalog->entries();
+    if (catalogChanged) catalog.swapIndex(*update.catalog);
+    for (auto &[key, icon] : update.icons) {
+        if (m_icons.size() >= 128 && !m_icons.contains(key)) {
+            const int end = std::min(int(m_results.size()), m_iconFirst + kVisibleRows + 4);
+            auto victim = std::find_if(m_icons.begin(), m_icons.end(), [&](const auto &entry) {
+                for (int i = std::max(0, m_iconFirst); i < end; ++i) {
+                    if (m_results[i].iconKey() == entry.first) return false;
+                }
+                return true;
+            });
+            if (victim != m_icons.end()) m_icons.erase(victim);
+        }
+        m_icons[key] = std::move(icon);
+    }
+
+    // Do not truncate a complete list while the same query is being refreshed.
+    if (update.rows && (update.complete || m_waiting)) {
+        auto idAt = [&](int i) {
+            return i >= 0 && i < int(m_results.size()) ? m_results[i].app.id : std::string{};
+        };
+        const bool browsing = isOpen() && !isClosing() &&
+            (m_scrollSpring.val > 0 || m_hovered >= 0 || m_ctxOpen || m_selected > 0);
+        const auto selected = idAt(m_selected);
+        const auto context = idAt(m_ctxTargetIdx);
+        const int first = std::max(0, int(m_scrollSpring.val / kRowH));
+        const auto anchor = first > 0 ? idAt(first) : std::string{};
+        m_results = std::move(*update.rows);
+        m_waiting = false;
+        auto find = [&](const std::string &id) {
+            for (int i = 0; i < int(m_results.size()); ++i)
+                if (m_results[i].app.id == id) return i;
+            return -1;
+        };
+        if (m_ctxOpen) {
+            m_ctxTargetIdx = find(context);
+            if (m_ctxTargetIdx < 0) m_ctxOpen = false;
+        }
+        m_selected = m_results.empty() ? -1 : 0;
+        if (browsing && !m_results.empty()) {
+            m_selected = std::max(0, find(selected));
+            // Inserting a new app above a scrolled viewport should not move the
+            // rows under the pointer. Retain the fractional scroll offset too.
+            int newFirst = find(anchor);
+            if (newFirst >= 0) {
+                float shift = float((newFirst - first) * kRowH);
+                m_targetScrollPx += shift;
+                m_scrollSpring.val += shift;
+                m_selHighlightSpring.val += shift;
+            }
+        }
+        const float maxOffset = std::max(0.f, float(m_results.size() * kRowH - kListViewH));
+        m_targetScrollPx = std::clamp(m_targetScrollPx, 0.f, maxOffset);
+        if (m_scrollSpring.val < 0 || m_scrollSpring.val > maxOffset)
+            m_scrollSpring.snap(std::clamp(m_scrollSpring.val, 0.f, maxOffset));
+        if (m_selHighlightSpring.val < 0 || m_selected < 0)
+            m_selHighlightSpring.snap(m_selected < 0 ? -1.f : float(m_selected * kRowH));
+        requestVisibleIcons(isOpen() ? std::max(0, int(m_scrollSpring.val / kRowH)) : 0);
+        if (m_launchWhenReady && isOpen() && !isClosing()) {
+            m_launchWhenReady = false;
+            launchSelected();
+        }
+    }
+    if (isOpen() && (update.rows || !update.icons.empty())) {
+        m_uiDirty = m_needsRedraw = true;
+        if (m_configured) requestFrame();
+    }
+    return catalogChanged;
 }
 
 void AppLauncher::ensureSelectedVisible() {
@@ -432,9 +478,10 @@ void AppLauncher::ensureSelectedVisible() {
 }
 
 void AppLauncher::launchSelected() {
+    if (m_waiting) { m_launchWhenReady = true; return; }
     if (m_catalog && m_selected >= 0 && m_selected < static_cast<int>(m_results.size())) {
-        const DesktopEntry *e = m_results[m_selected];
-        m_catalog->launch(*e);
+        const DesktopEntry *e = &m_results[m_selected].app;
+        m_catalog->launch(*e, m_index.receiptFd());
         requestClose();
     }
 }
@@ -682,11 +729,11 @@ void AppLauncher::onPointerButton(uint32_t button, uint32_t state) {
     if (m_ctxOpen) {
         if (button == BTN_LEFT && m_ctxHover >= 0 &&
             m_ctxTargetIdx >= 0 && m_ctxTargetIdx < static_cast<int>(m_results.size())) {
-            const DesktopEntry *e = m_results[m_ctxTargetIdx];
+            const DesktopEntry *e = &m_results[m_ctxTargetIdx].app;
             int choice = m_ctxHover;
             closeRowContextMenu();
             if (choice == 0) {
-                m_catalog->launch(*e);
+                m_catalog->launch(*e, m_index.receiptFd());
                 requestClose();
             } else if (choice == 1 && m_togglePin) {
                 m_togglePin(e->id);
@@ -805,7 +852,7 @@ void AppLauncher::renderUiToCairo(double cornerRadius, bool drawFallbackCard) {
 
         // Smooth-scrolling clipped results list
         if (m_results.empty()) {
-            drawGrayText(cr, "Приложения не найдены", kPadX + 8.0, kListTop + 30.0, m_cardW - 40.0,
+            drawGrayText(cr, m_waiting ? "Загрузка…" : "Приложения не найдены", kPadX + 8.0, kListTop + 30.0, m_cardW - 40.0,
                          "Adwaita Sans 10", 0.66, 0.68, 0.72, 0.80 * alpha);
         } else {
             cairo_save(cr);
@@ -831,12 +878,14 @@ void AppLauncher::renderUiToCairo(double cornerRadius, bool drawFallbackCard) {
             int lastVis = std::min(static_cast<int>(m_results.size()) - 1,
                                    static_cast<int>(std::ceil((m_scrollSpring.val + float(kListViewH)) / float(kRowH))));
 
+            if (firstVis != m_iconFirst) requestVisibleIcons(firstVis);
             for (int i = firstVis; i <= lastVis; ++i) {
                 double ry = kListTop + i * kRowH - double(m_scrollSpring.val);
-                const DesktopEntry *e = m_results[i];
+                const DesktopEntry *e = &m_results[i].app;
                 bool pinned = m_isPinned ? m_isPinned(e->id) : false;
 
-                cairo_surface_t *icon = m_catalog->getIconSurface(e->icon, e->name);
+                auto cached = m_icons.find(m_results[i].iconKey());
+                cairo_surface_t *icon = cached == m_icons.end() ? nullptr : cached->second.get();
                 if (icon) {
                     int iw = cairo_image_surface_get_width(icon);
                     int ih = cairo_image_surface_get_height(icon);
@@ -852,7 +901,12 @@ void AppLauncher::renderUiToCairo(double cornerRadius, bool drawFallbackCard) {
                     }
                 }
 
-                drawGrayText(cr, e->name.c_str(), 60.0, ry + kRowH * 0.5, m_cardW - 104.0,
+                const bool fresh = m_results[i].fresh();
+                if (fresh) {
+                    drawGrayText(cr, "Новое", m_cardW - 94.0, ry + kRowH * 0.5, 54.0,
+                                 "Adwaita Sans Medium 9", 0.62, 0.84, 1.0, 0.95 * alpha, true);
+                }
+                drawGrayText(cr, e->name.c_str(), 60.0, ry + kRowH * 0.5, m_cardW - (fresh ? 162.0 : 104.0),
                              i == m_selected ? "Adwaita Sans Medium 10.5" : "Adwaita Sans 10.5",
                              0.95, 0.96, 0.98, (i == m_selected ? 0.98 : 0.88) * alpha);
 
@@ -922,7 +976,7 @@ void AppLauncher::renderUiToCairo(double cornerRadius, bool drawFallbackCard) {
 
         // Right-click context menu over selected app row
         if (m_ctxOpen && m_ctxTargetIdx >= 0 && m_ctxTargetIdx < static_cast<int>(m_results.size())) {
-            bool isPin = m_isPinned ? m_isPinned(m_results[m_ctxTargetIdx]->id) : false;
+            bool isPin = m_isPinned ? m_isPinned(m_results[m_ctxTargetIdx].app.id) : false;
             drawRoundedRect(cr, m_ctxX, m_ctxY, m_ctxW, m_ctxH, 10.0);
             cairo_set_source_rgba(cr, 0.13, 0.135, 0.145, 0.97 * alpha);
             cairo_fill_preserve(cr);

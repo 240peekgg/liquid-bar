@@ -12,7 +12,10 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <unordered_set>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 
 namespace fs = std::filesystem;
 
@@ -73,24 +76,32 @@ bool looseIdMatch(const std::string &a, const std::string &b) {
     return tail(la) == tail(lb);
 }
 
-std::vector<std::string> applicationDirs() {
+} // namespace
+
+std::vector<std::string> AppCatalog::applicationDirs() {
     std::vector<std::string> dirs;
-    const char *home = std::getenv("HOME");
-    if (home) {
-        dirs.push_back(std::string(home) + "/.local/share/applications");
-        dirs.push_back(std::string(home) + "/.local/share/flatpak/exports/share/applications");
-    }
-    dirs.push_back("/usr/local/share/applications");
-    dirs.push_back("/usr/share/applications");
-    dirs.push_back("/var/lib/flatpak/exports/share/applications");
+    auto add = [&](const std::string &base) {
+        if (base.empty() || base.front() != '/') return;
+        auto path = base + "/applications";
+        if (std::find(dirs.begin(), dirs.end(), path) == dirs.end()) dirs.push_back(path);
+    };
+    add(g_get_user_data_dir());
+    add(std::string(g_get_user_data_dir()) + "/flatpak/exports/share");
+    for (auto dir = g_get_system_data_dirs(); *dir; ++dir) add(*dir);
+    add("/var/lib/flatpak/exports/share");
     return dirs;
 }
 
-} // namespace
-
-AppCatalog::AppCatalog() {
+AppCatalog::AppCatalog(bool scanImmediately) {
     m_iconTheme = detectIconTheme();
-    scan();
+    if (scanImmediately) scan();
+}
+
+void AppCatalog::swapIndex(AppCatalog &other) {
+    m_entries.swap(other.m_entries);
+    m_byId.swap(other.m_byId);
+    m_byWmClass.swap(other.m_byWmClass);
+    m_dirMtimes.swap(other.m_dirMtimes);
 }
 
 AppCatalog::~AppCatalog() {
@@ -133,6 +144,7 @@ void AppCatalog::scan() {
 
     const std::vector<std::string> dirs = applicationDirs();
 
+    std::unordered_set<std::string> seen;
     for (const auto &dir : dirs) {
         std::error_code ec;
         if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) continue;
@@ -146,7 +158,7 @@ void AppCatalog::scan() {
 
             std::string id = entry.path().stem().string();
             std::string idLow = toLower(id);
-            if (m_byId.count(idLow)) continue;
+            if (!seen.insert(idLow).second) continue;
 
             std::ifstream in(entry.path());
             if (!in.is_open()) continue;
@@ -155,7 +167,7 @@ void AppCatalog::scan() {
             de.id = id;
             de.desktopPath = entry.path().string();
             bool inMain = false;
-            bool noDisplay = false;
+            bool noDisplay = false, hidden = false;
             std::string line;
             while (std::getline(in, line)) {
                 line = trim(line);
@@ -174,10 +186,13 @@ void AppCatalog::scan() {
                 else if (k == "Icon" && de.icon.empty()) de.icon = v;
                 else if (k == "Exec" && de.exec.empty()) de.exec = v;
                 else if (k == "StartupWMClass") de.wm_class = toLower(v);
+                else if (k == "Hidden" && (v == "true" || v == "1")) hidden = true;
+                else if (k == "Type" && v != "Application") hidden = true;
                 else if (k == "NoDisplay" && (v == "true" || v == "1")) noDisplay = true;
             }
 
-            if (de.name.empty() && de.exec.empty()) continue;
+            if (hidden || (de.name.empty() && de.exec.empty())) continue;
+            de.visible = !noDisplay;
             if (noDisplay && de.wm_class.empty()) continue;
 
             size_t idx = m_entries.size();
@@ -278,7 +293,7 @@ bool AppCatalog::matchesPinned(const std::string &pinId,
     return false;
 }
 
-void AppCatalog::launch(const DesktopEntry &entry) const {
+void AppCatalog::launch(const DesktopEntry &entry, int receiptFd) const {
     std::string desktopPath = entry.desktopPath;
     std::string cmd = cleanExecLine(entry.exec);
     if (desktopPath.empty() && cmd.empty()) return;
@@ -289,10 +304,10 @@ void AppCatalog::launch(const DesktopEntry &entry) const {
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
+        signal(SIGCHLD, SIG_DFL);
         pid_t pid2 = fork();
         if (pid2 == 0) {
             // Reset inherited ignored/custom signals so Flatpak/bwrap/Qt waitpid() never breaks with ECHILD!
-            signal(SIGCHLD, SIG_DFL);
             signal(SIGINT, SIG_DFL);
             signal(SIGTERM, SIG_DFL);
             signal(SIGPIPE, SIG_DFL);
@@ -329,13 +344,23 @@ void AppCatalog::launch(const DesktopEntry &entry) const {
             }
             _exit(127);
         }
+        // Only the helper waits for gio. Failed launch requests stay new.
+        if (pid2 > 0) {
+            int status;
+            pid_t done;
+            do { done = waitpid(pid2, &status, 0); } while (done < 0 && errno == EINTR);
+            if (done == pid2 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                auto sent = send(receiptFd, entry.id.data(), entry.id.size(), MSG_NOSIGNAL);
+                (void)sent;
+            }
+        }
         _exit(0);
     }
 }
 
-void AppCatalog::launchById(const std::string &appId) const {
+void AppCatalog::launchById(const std::string &appId, int receiptFd) const {
     if (const auto *e = findByAppId(appId)) {
-        launch(*e);
+        launch(*e, receiptFd);
     } else {
         std::cerr << "[liquid-dock] launchById failed: app not found in catalog: " << appId << "\n";
     }
@@ -535,7 +560,12 @@ cairo_surface_t *AppCatalog::makeFallbackIcon(const std::string &label, int targ
     cairo_set_line_width(cr, 1.5);
     cairo_stroke(cr);
 
-    std::string ch = label.empty() ? "?" : std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(label[0]))));
+    std::string ch = "?";
+    if (!label.empty() && g_utf8_validate(label.c_str(), -1, nullptr)) {
+        char first[6];
+        int len = g_unichar_to_utf8(g_unichar_toupper(g_utf8_get_char(label.c_str())), first);
+        ch.assign(first, len);
+    }
     cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
     cairo_set_font_size(cr, targetSize * 0.42);
     cairo_text_extents_t ext{};

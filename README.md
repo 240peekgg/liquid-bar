@@ -53,10 +53,25 @@ Liquid Bar состоит из двух приложений на C++20. Док 
 
 ---
 
+## Меню приложений
+
+Док читает каталог и выполняет поиск в фоновом потоке. Сначала он готовит первые 16 строк, затем остальной список. Значки подгружаются по мере прокрутки, с запасом на четыре строки.
+
+1. Вверху идут приложения с пометкой **«Новое»**. Она появляется у новых ярлыков после первого сканирования и снимается после успешного запуска или перехода в окно приложения.
+2. Следом идут недавно использованные приложения. Последнее открытое стоит первым в этой группе.
+3. Остальные упорядочены по дате создания ярлыка, если она доступна. При совпадении дат учитывается название.
+
+При поиске точное совпадение и начало названия имеют приоритет. Для одинаково подходящих результатов сохраняется порядок меню.
+
+При первом запуске док запоминает уже установленные приложения и по возможности читает из истории KDE их идентификаторы и время запуска. Дальше он хранит историю локально в `$XDG_STATE_HOME/liquid-dock/launcher-history` (обычно `~/.local/state/liquid-dock/launcher-history`). Обновление пакета с прежним идентификатором ярлыка сохраняет его место в истории.
+
+---
+
 ## Требования
 
 - **KDE Plasma 6** на **Wayland** (`kwin_wayland` с поддержкой `zwlr_layer_shell_v1`, `org_kde_plasma_window_management`, `zkde_screencast_unstable_v1`)
 - **Vulkan**-совместимый GPU и драйвер (NVIDIA / AMD / Intel)
+- **SQLite 3** (для чтения истории приложений KDE)
 - **PipeWire** (для захвата живого фона и миниатюр окон)
 - Инструменты сборки: `cmake >= 3.20`, C++20 компилятор (`g++` / `clang++`), `pkg-config`, `wayland-scanner`, `glslc` (`shaderc`), `ninja` (опционально)
 
@@ -69,7 +84,7 @@ Liquid Bar состоит из двух приложений на C++20. Док 
 sudo pacman -S --needed base-devel cmake ninja pkgconf \
   wayland wayland-protocols libxkbcommon \
   vulkan-headers vulkan-icd-loader shaderc \
-  cairo pango librsvg glib2 pipewire
+  cairo pango librsvg glib2 pipewire sqlite
 ```
 
 ### Fedora
@@ -77,7 +92,7 @@ sudo pacman -S --needed base-devel cmake ninja pkgconf \
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config \
   wayland-devel wayland-protocols-devel libxkbcommon-devel \
   vulkan-headers vulkan-loader-devel glslc \
-  cairo-devel pango-devel librsvg2-devel glib2-devel pipewire-devel
+  cairo-devel pango-devel librsvg2-devel glib2-devel pipewire-devel sqlite-devel
 ```
 
 ### Ubuntu / Debian (24.04+)
@@ -85,7 +100,7 @@ sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config \
 sudo apt install build-essential cmake ninja-build pkg-config \
   libwayland-dev wayland-protocols libxkbcommon-dev \
   libvulkan-dev glslc \
-  libcairo2-dev libpango1.0-dev librsvg2-dev libglib2.0-dev libpipewire-0.3-dev
+  libcairo2-dev libpango1.0-dev librsvg2-dev libglib2.0-dev libpipewire-0.3-dev libsqlite3-dev
 ```
 
 ---
@@ -105,7 +120,7 @@ sudo apt install build-essential cmake ninja-build pkg-config \
 Скачай готовый архив из [GitHub Releases](https://github.com/240peekgg/liquid-bar/releases/latest) (x86_64, Arch / CachyOS, `glibc 2.44+` — для более старых дистрибутивов собери из исходников ниже):
 
 ```bash
-version=v1.1.6
+version=v1.1.7
 name="liquid-bar-$version-linux-x86_64"
 url="https://github.com/240peekgg/liquid-bar/releases/download/$version"
 curl -fLO "$url/$name.tar.gz"
@@ -242,5 +257,5 @@ liquid-bar/
 │       └── render/                  # Вёрстка карточек, анимации и Liquid Glass рендер
 ├── systemd/                         # User-юниты liquid-dock.service и liquid-notify.service
 ├── scripts/                         # install.sh, uninstall.sh, hide-plasma-panel.sh, toggle-dock.sh (с бэкапом Plasma и systemd)
-└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection, test_plasma_panel
+└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection, test_plasma_panel, test_launcher_index
 ```

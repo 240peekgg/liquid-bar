@@ -1,6 +1,12 @@
 pkg_check_modules(WAYLAND_CURSOR REQUIRED wayland-cursor)
 pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
 
+pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
+add_library(launcher_index STATIC src/core/launcher_index.cpp)
+target_include_directories(launcher_index PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
+target_link_libraries(launcher_index PUBLIC liquid_common PkgConfig::SQLITE)
+target_compile_options(launcher_index PRIVATE -Wall -Wextra)
+
 add_executable(liquid-dock
     src/main.cpp
     src/core/dock_app.cpp
@@ -28,7 +34,7 @@ target_include_directories(liquid-dock PRIVATE
 )
 
 target_link_libraries(liquid-dock PRIVATE
-    liquid_common
+    launcher_index
     ${WAYLAND_CURSOR_LIBRARIES}
     ${XKBCOMMON_LIBRARIES}
 )

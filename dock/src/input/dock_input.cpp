@@ -595,7 +595,6 @@ void DockApp::handleDockClick(int itemIdx, uint32_t button) {
     }
     if (m_items[itemIdx].isLauncher) {
         if (button == BTN_LEFT) {
-            m_catalog.rescanIfChanged();
             int edgeMargin = launcherEdgeMargin();
             m_launcher.toggle(
                 m_display, m_compositor, m_layerShell, m_output, &m_catalog, &m_backdrop, &m_config,
@@ -644,8 +643,7 @@ void DockApp::handleDockClick(int itemIdx, uint32_t button) {
     }
 
     if (button == BTN_MIDDLE) {
-        m_catalog.rescanIfChanged();
-        m_catalog.launchById(itemId);
+        m_catalog.launchById(itemId, m_launcher.index().receiptFd());
         m_items[itemIdx].bouncePhase = 1.0f;
         if (m_fullscreenPeek) exitFullscreenPeek(false);
         return;
@@ -663,8 +661,7 @@ void DockApp::handleDockClick(int itemIdx, uint32_t button) {
             m_fullscreenPeek ? m_peekFullscreenUuid : std::string{});
 
         if (dec.type == DockClickActionType::LaunchApp) {
-            m_catalog.rescanIfChanged();
-            m_catalog.launchById(itemId);
+            m_catalog.launchById(itemId, m_launcher.index().receiptFd());
             m_items[itemIdx].bouncePhase = 1.0f;
             if (m_fullscreenPeek) exitFullscreenPeek(false);
             return;
@@ -836,8 +833,7 @@ void DockApp::handleContextMenuClick(int idx) {
     int target = findItemIndexById(targetId);
 
     if (action == 0 && target >= 0) {
-        m_catalog.rescanIfChanged();
-        m_catalog.launchById(m_items[target].id);
+        m_catalog.launchById(m_items[target].id, m_launcher.index().receiptFd());
         m_items[target].bouncePhase = 1.0f;
         if (m_fullscreenPeek) exitFullscreenPeek(false);
     } else if (action == 5 && target >= 0) {

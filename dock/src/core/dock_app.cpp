@@ -154,6 +154,10 @@ bool DockApp::init() {
 void DockApp::setupInotify() {
     m_inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (m_inotifyFd >= 0) {
+        for (const auto &dir : AppCatalog::applicationDirs()) {
+            inotify_add_watch(m_inotifyFd, dir.c_str(),
+                              IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE | IN_CREATE);
+        }
         m_inotifyWd = inotify_add_watch(m_inotifyFd, configDirPath().c_str(),
                                         IN_CLOSE_WRITE | IN_MOVED_TO);
     }
@@ -474,18 +478,22 @@ void DockApp::onMetaTriggered() {
 
 void DockApp::handleInotify() {
     char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
-    bool configModified = false;
+    bool configModified = false, appsChanged = false;
     while (true) {
         ssize_t len = read(m_inotifyFd, buf, sizeof(buf));
         if (len <= 0) break;
         for (char *ptr = buf; ptr < buf + len;) {
             auto *ev = reinterpret_cast<struct inotify_event *>(ptr);
-            if (ev->len > 0 && std::strcmp(ev->name, "config.ini") == 0) {
+            if (ev->wd != m_inotifyWd && ev->len && std::string_view(ev->name).ends_with(".desktop")) {
+                appsChanged = true;
+            }
+            if (ev->wd == m_inotifyWd && ev->len > 0 && std::strcmp(ev->name, "config.ini") == 0) {
                 configModified = true;
             }
             ptr += sizeof(struct inotify_event) + ev->len;
         }
     }
+    if (appsChanged) m_launcher.index().refresh();
     if (configModified && std::chrono::steady_clock::now() > m_ignoreConfigUntil) {
         m_config = loadConfig();
         selectActiveMonitor(true);
@@ -605,6 +613,14 @@ void DockApp::rebuildItems() {
                      (w->state & WinState::Active) &&
                      !(w->state & WinState::Minimized);
         bool isAttn = (w->state & WinState::DemandsAttention) != 0;
+        // Only a focus transition counts. Title and geometry changes are frequent.
+        if (!isAct) w->usageRecorded = false;
+        else if (!w->usageRecorded) {
+            if (const auto *app = m_catalog.findByWindow(w->appId, w->resourceName, w->title)) {
+                if (app->visible) m_launcher.index().recordUse(app->id);
+                w->usageRecorded = true;
+            }
+        }
 
         bool matched = false;
         for (auto &item : pinnedItems) {
@@ -777,11 +793,14 @@ int DockApp::run() {
             break;
         }
 
-        struct pollfd fds[9];
+        struct pollfd fds[10];
         int nfds = 0;
         int idxWl = nfds++;
         fds[idxWl].fd = wlFd;
         fds[idxWl].events = POLLIN;
+
+        int idxLauncher = nfds++;
+        fds[idxLauncher] = {m_launcher.index().fd(), POLLIN, 0};
 
         int idxInotify = -1;
         if (m_inotifyFd >= 0) {
@@ -859,6 +878,12 @@ int DockApp::run() {
             break;
         }
         if (!m_running) break;
+
+        if ((fds[idxLauncher].revents & POLLIN) && m_launcher.consumeUpdate(m_catalog)) {
+            rebuildItems();
+            reconfigureLayerSurface();
+            wakeRender();
+        }
 
         if (idxMeta >= 0 && (fds[idxMeta].revents & POLLIN)) {
             uint64_t cnt = 0;

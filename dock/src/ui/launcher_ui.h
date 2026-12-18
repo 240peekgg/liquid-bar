@@ -2,7 +2,7 @@
 
 #include "backdrop_capture.h"
 #include "config.h"
-#include "desktop_apps.h"
+#include "launcher_index.h"
 #include "dock_anim.h"
 #include "glass_renderer.h"
 
@@ -50,6 +50,8 @@ public:
     void onLayerConfigure(uint32_t serial, uint32_t width, uint32_t height);
     void onFrameDone();
     void onBackdropUpdated();
+    LauncherIndex &index() { return m_index; }
+    bool consumeUpdate(AppCatalog &catalog);
     void onKey(xkb_keysym_t sym, const char *utf8, bool ctrlHeld = false);
     void onPointerMotion(double x, double y);
     void onPointerButton(uint32_t button, uint32_t state);
@@ -61,6 +63,7 @@ public:
 private:
     RectI computeScreenRect() const;
     void refilter();
+    void requestVisibleIcons(int first);
     void ensureSelectedVisible();
     void launchSelected();
     void renderUiToCairo(double cornerRadius, bool drawFallbackCard);
@@ -112,7 +115,12 @@ private:
     std::chrono::steady_clock::time_point m_lastTime{};
 
     std::string m_query;
-    std::vector<const DesktopEntry *> m_results;
+    LauncherIndex m_index;
+    std::vector<LauncherRow> m_results;
+    std::unordered_map<std::string, LauncherIndex::Icon> m_icons;
+    int m_iconFirst = -1;
+    bool m_waiting = true;
+    bool m_launchWhenReady = false;
     int m_selected = 0;
     Spring1D m_scrollSpring{0.0f, 0.0f};
     float m_targetScrollPx = 0.0f;

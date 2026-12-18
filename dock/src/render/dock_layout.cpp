@@ -263,7 +263,7 @@ void DockApp::updateTooltipTracking(float dt, bool &stillMoving) {
         m_preview.isOpen() && !m_preview.isClosing() &&
         m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size()) &&
         m_items[m_hoveredIdx].id == m_preview.appId();
-    float targetTip = (m_config.show_tooltips && m_hoveredIdx >= 0 && !menuInteractive &&
+    float targetTip = (m_config.show_tooltips && m_hoveredIdx >= 0 && !menuInteractive && !m_launcher.isOpen() &&
                        !previewSuppressesTip && m_visibility > 0.45f) ? 1.0f : 0.0f;
 
     if (m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size())) {
