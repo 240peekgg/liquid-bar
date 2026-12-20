@@ -20,7 +20,7 @@ struct DockConfig {
     std::string output_name; // empty = auto-select primary monitor, or e.g. "DP-2", "HDMI-A-1", "0"
     float icon_size = 46.0f;
     float icon_spacing = 9.0f;
-    float padding_x = 12.0f;
+    float padding_x = 8.0f;
     float padding_y = 8.0f;
     float margin_edge = 8.0f;
     float magnification = 1.42f;

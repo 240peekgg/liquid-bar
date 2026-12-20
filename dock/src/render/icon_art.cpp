@@ -66,6 +66,10 @@ IconArt::IconArt(cairo_surface_t *source) {
     centerX = (left + right) * 0.5;
     centerY = (top + bottom) * 0.5;
     span = std::max({double(right-left), double(bottom-top), std::max(w,h) * 0.70});
+    if (right > left && bottom > top) {
+        widthRatio = (right - left) / span;
+        heightRatio = (bottom - top) / span;
+    }
 }
 
 IconArt *iconArt(cairo_surface_t *source) {

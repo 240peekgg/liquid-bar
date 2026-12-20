@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 
@@ -32,6 +33,20 @@ int main() {
     auto *art = iconArt(source);
     assert(art && art->centerX == 56 && art->centerY == 64 && art->span == 100);
     assert(art == iconArt(source) && !art->bloom);
+    assert(art->widthRatio == 1.f && art->heightRatio == 0.8f);
+    DockConfig defaults;
+    assert(defaults.padding_x == defaults.padding_y);
+    for (float base : {28.f, 46.f, 76.f}) {
+        for (float zoom : {1.f, 1.41f, 1.85f}) {
+            for (float ratio : {art->widthRatio, art->heightRatio, 0.55f}) {
+                float size = base * zoom;
+                float inset = iconEndInset(defaults.padding_x, base, size, ratio);
+                float visibleGap = inset + size * 0.5f - size * ratio * iconFill * 0.5f;
+                float crossGap = defaults.padding_y + base * (1.f - iconFill) * 0.5f;
+                assert(std::abs(visibleGap - crossGap) < 0.0001f);
+            }
+        }
+    }
     auto *light = art->highlights(source);
     assert(light && light == art->highlights(source));
     const int mid = cairo_image_surface_get_width(light) / 2;

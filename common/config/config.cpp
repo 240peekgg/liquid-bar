@@ -181,7 +181,7 @@ DockConfig loadConfig() {
         else if (key == "output_name") cfg.output_name = val;
         else if (key == "icon_size") cfg.icon_size = std::clamp(parseFloat(val, 46.0f), 28.0f, 88.0f);
         else if (key == "icon_spacing") cfg.icon_spacing = std::clamp(parseFloat(val, 9.0f), 2.0f, 28.0f);
-        else if (key == "padding_x") cfg.padding_x = std::clamp(parseFloat(val, 12.0f), 4.0f, 36.0f);
+        else if (key == "padding_x") cfg.padding_x = std::clamp(parseFloat(val, 8.0f), 4.0f, 36.0f);
         else if (key == "padding_y") cfg.padding_y = std::clamp(parseFloat(val, 8.0f), 4.0f, 24.0f);
         else if (key == "margin_edge") cfg.margin_edge = std::clamp(parseFloat(val, 8.0f), 0.0f, 48.0f);
         else if (key == "magnification") cfg.magnification = std::clamp(parseFloat(val, 1.42f), 1.0f, 2.0f);

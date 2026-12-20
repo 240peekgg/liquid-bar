@@ -89,6 +89,7 @@ struct DockItem {
     float cx = 0.0f;
     float cy = 0.0f;
     float drawSize = 46.0f;
+    float artWidth = 0.f, artHeight = 0.f; // lazy, only needed at the two ends
 };
 
 class DockApp {

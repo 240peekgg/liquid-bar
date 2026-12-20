@@ -337,8 +337,36 @@ void DockApp::computeLayout() {
         item.drawSize = base + size * zoom * (std::max(0.75f, item.scaleSpring.val) - 1.f);
     float totalPrimary = restTotalPrimary + zoom * magnifiedExtra;
 
-    const float rawPillPrimary = totalPrimary + m_config.padding_x * 2.0f;
-    const float restPillPrimary = restTotalPrimary + m_config.padding_x * 2.0f;
+    // A slot is wider than its visible pixels. Correct each end separately,
+    // blending toward the next icon as an outer slot appears or disappears.
+    struct Insets { float rest = 0, live = 0; };
+    auto endInsets = [&](bool trailing) {
+        Insets result;
+        float remaining = 1.f;
+        for (size_t i = 0; i < m_items.size() && remaining > 0.f; ++i) {
+            auto &item = m_items[trailing ? m_items.size() - 1 - i : i];
+            const float weight = remaining * std::clamp(item.presenceSpring.val, 0.f, 1.f);
+            if (weight <= 0.f) continue;
+            if (!item.artWidth) {
+                item.artWidth = item.artHeight = 1.f;
+                if (auto *surface = getDockIconSurface(item)) {
+                    if (auto *art = iconArt(surface)) {
+                        item.artWidth = art->widthRatio;
+                        item.artHeight = art->heightRatio;
+                    }
+                }
+            }
+            float ratio = horiz ? item.artWidth : item.artHeight;
+            result.rest += weight * iconEndInset(m_config.padding_x, base, base, ratio);
+            result.live += weight * iconEndInset(m_config.padding_x, base, item.drawSize, ratio);
+            remaining -= weight;
+        }
+        return result;
+    };
+    const auto start = endInsets(false);
+    const auto end = endInsets(true);
+    const float rawPillPrimary = totalPrimary + start.live + end.live;
+    const float restPillPrimary = restTotalPrimary + start.rest + end.rest;
     const float pillCross = base + m_config.padding_y * 2.0f;
 
     // The icon springs already animate the row. A second span spring would
@@ -381,10 +409,8 @@ void DockApp::computeLayout() {
         }
     }
 
-    // Equal leading and trailing insets on all four screen edges.
-    float iconRowStart = (horiz ? (m_surfaceW - rawPillPrimary) * 0.5f : (m_surfaceH - rawPillPrimary) * 0.5f) + m_config.padding_x;
-    float cursor = iconRowStart;
-    float restCursor = (horiz ? m_restPillX : m_restPillY) + m_config.padding_x;
+    float cursor = (horiz ? m_pillX : m_pillY) + start.live;
+    float restCursor = (horiz ? m_restPillX : m_restPillY) + start.rest;
     m_separatorPos = -1.0f;
 
     for (size_t i = 0; i < m_items.size(); ++i) {
