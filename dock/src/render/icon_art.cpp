@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 
 namespace liquiddock {
 namespace {
@@ -29,7 +30,7 @@ void blur(const Pixels &src, Pixels &dst, int radius) {
     }
 }
 
-uint32_t brightPass(uint32_t argb) {
+uint32_t brightPass(uint32_t argb, float threshold) {
     unsigned a = argb >> 24;
     if (!a) return 0;
     unsigned r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
@@ -37,7 +38,7 @@ uint32_t brightPass(uint32_t argb) {
     // but keep the output premultiplied so transparent pixels never emit light.
     float luma = (0.213f*r + 0.715f*g + 0.072f*b);
     float intensity = (0.55f * luma + 0.45f * std::max({r, g, b})) / a;
-    float t = std::clamp((intensity - 0.36f) / 0.49f, 0.f, 1.f);
+    float t = std::clamp((intensity - threshold) / std::min(0.49f, 1.f - threshold), 0.f, 1.f);
     float k = t * t * (3.f - 2.f * t);
     // Peak opacity makes neutral light use the screen blend equation with
     // Cairo's fast premultiplied OVER. Darker light does not leave a grey veil.
@@ -86,15 +87,18 @@ IconArt *iconArt(cairo_surface_t *source) {
     return nullptr;
 }
 
-cairo_surface_t *IconArt::highlights(cairo_surface_t *source) {
-    if (bloom) return bloom;
-    bloom = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+cairo_surface_t *IconArt::highlights(cairo_surface_t *source, const BloomConfig &cfg) {
+    if (bloom && cachedRadius == cfg.radius && cachedThreshold == cfg.threshold) return bloom;
+    cachedRadius = cfg.radius;
+    cachedThreshold = cfg.threshold;
+    if (!bloom) bloom = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
     if (cairo_surface_status(bloom) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(bloom);
         bloom = nullptr;
         return nullptr;
     }
     cairo_t *cr = cairo_create(bloom);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_translate(cr, size * 0.5, size * 0.5);
     cairo_scale(cr, core / span, core / span);
     cairo_set_source_surface(cr, source, -centerX, -centerY);
@@ -103,9 +107,13 @@ cairo_surface_t *IconArt::highlights(cairo_surface_t *source) {
     cairo_surface_flush(bloom);
     auto *out = reinterpret_cast<uint32_t *>(cairo_image_surface_get_data(bloom));
     Pixels light, scratch;
-    std::transform(out, out + light.size(), light.begin(), brightPass);
+    std::transform(out, out + light.size(), light.begin(), [threshold = cfg.threshold * 0.01f](uint32_t pixel) {
+        return brightPass(pixel, threshold);
+    });
     // Mix a small, sharp scatter with two progressively broader scales.
-    for (int radius : {1, 3, 6}) {
+    const int radii[] = {1, std::max(1, cfg.radius / 2), cfg.radius};
+    for (int layer = 0; layer < 3; ++layer) {
+        int radius = radii[layer];
         for (int pass = 0; pass < 2; ++pass) {
             blur(light, scratch, radius);
             blur(scratch, light, radius);
@@ -113,12 +121,47 @@ cairo_surface_t *IconArt::highlights(cairo_surface_t *source) {
         for (size_t i = 0; i < light.size(); ++i) {
             auto half = (light[i] >> 1) & 0x7f7f7f7fu;
             auto quarter = (half >> 1) & 0x3f3f3f3fu;
-            if (radius == 1) out[i] = quarter;
-            else out[i] += radius == 3 ? half : quarter;
+            if (layer == 0) out[i] = quarter;
+            else out[i] += layer == 1 ? half : quarter;
         }
     }
     cairo_surface_mark_dirty(bloom);
     return bloom;
+}
+
+void paintDockIcon(cairo_t *cr, cairo_surface_t *icon, double drawCx, double drawCy,
+                   double visW, double visH, double itemAlpha, bool moving,
+                   const BloomConfig &cfg, float intensity) {
+    if (auto *art = iconArt(icon)) {
+        const double width = visW * iconFill, height = visH * iconFill;
+        // Keep both paints local. An integer clip avoids rasterizing a mask
+        // for fractional coordinates on every animated frame.
+        auto paint = [&](cairo_surface_t *surface, double cx, double cy, double span,
+                         double alpha, cairo_filter_t filter) {
+            const double sx = width / span, sy = height / span;
+            const double x = drawCx - cx * sx, y = drawCy - cy * sy;
+            const double left = std::floor(x) - 1, top = std::floor(y) - 1;
+            cairo_save(cr);
+            cairo_rectangle(cr, left, top,
+                            std::ceil(x + cairo_image_surface_get_width(surface) * sx) + 1 - left,
+                            std::ceil(y + cairo_image_surface_get_height(surface) * sy) + 1 - top);
+            cairo_clip(cr);
+            cairo_translate(cr, x, y);
+            cairo_scale(cr, sx, sy);
+            cairo_set_source_surface(cr, surface, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr), filter);
+            cairo_paint_with_alpha(cr, alpha);
+            cairo_restore(cr);
+        };
+        paint(icon, art->centerX, art->centerY, art->span, itemAlpha,
+              moving ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BEST);
+        if (cfg.strength && intensity > 0.015f) {
+            if (auto *light = art->highlights(icon, cfg)) {
+                const double core = cairo_image_surface_get_width(light) * 0.5;
+                paint(light, core, core, core, itemAlpha * intensity * cfg.strength * 0.01, CAIRO_FILTER_BILINEAR);
+            }
+        }
+    }
 }
 
 } // namespace liquiddock

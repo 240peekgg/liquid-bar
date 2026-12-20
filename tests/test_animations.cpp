@@ -369,6 +369,13 @@ static void testPopupGeometry() {
 }
 
 static void testBloomHandoff() {
+    for (int duration : {80, 210, 500}) {
+        Spring1D light;
+        bool moving = false;
+        for (int i = 0; i < duration; i += 5)
+            stepHoverBloom(light, true, 0.005f, moving, duration);
+        assert(std::abs(light.val - 0.90f) < 0.002f);
+    }
     for (int hz : {60, 120, 144, 240}) {
         Spring1D old{1.f, 0.f}, next;
         const float dt = 1.f / hz;

@@ -1,4 +1,5 @@
 #include "settings_ui.h"
+#include "render/icon_art.h"
 
 #include <linux/input-event-codes.h>
 #include <pango/pangocairo.h>
@@ -17,6 +18,12 @@ constexpr double kTabsY = 50.0;
 constexpr double kTabsH = 32.0;
 constexpr double kTrackX = 204.0;
 constexpr double kTrackW = 178.0;
+constexpr int kTabCount = 4;
+constexpr int kBloomTab = 3;
+constexpr double kPreviewY = 192.0, kPreviewPitch = 88.0;
+constexpr double kPresetsY = 515.0;
+constexpr BloomConfig kPresets[] = {{45, 4, 45, 250}, {}, {96, 8, 24, 210}};
+constexpr const char *kPresetNames[] = {"Мягкий", "Стандарт", "Яркий"};
 
 void drawRoundedRect(cairo_t *cr, double x, double y, double w, double h, double r) {
     r = std::min(r, std::min(w, h) * 0.5);
@@ -249,11 +256,11 @@ void SettingsWindow::rebuildControls() {
     if (dockLayout) y += 6.0;
     auto addSlider = [&](const char *label, float *val, float mn, float mx, const char *unit, bool layout, bool clk) {
         m_sliders.push_back({label, val, nullptr, mn, mx, unit, layout, clk, y});
-        y += dockLayout ? rowHeight : 31.0;
+        y += (dockLayout || m_dockTab == kBloomTab) ? rowHeight : 31.0;
     };
     auto addIntSlider = [&](const char *label, int *val, float mn, float mx, const char *unit, bool layout, bool clk) {
         m_sliders.push_back({label, nullptr, val, mn, mx, unit, layout, clk, y});
-        y += dockLayout ? rowHeight : 31.0;
+        y += (dockLayout || m_dockTab == kBloomTab) ? rowHeight : 31.0;
     };
     auto addToggle = [&](const char *label, bool *val, bool layout, bool clk) {
         m_toggles.push_back({label, val, layout, clk, y});
@@ -306,8 +313,16 @@ void SettingsWindow::rebuildControls() {
             addIntSlider("Частота фона", &m_config->backdrop_fps, 0.0f, 360.0f, " fps", false, false);
             y += 2.0;
             placeColorPicker(y);
+        } else if (m_dockTab == kBloomTab) {
+            y = 112;
+            addToggle("Подсветка при наведении", &m_config->hover_bloom, false, false);
+            auto &bloom = m_config->bloom;
+            y = 302;
+            addIntSlider("Интенсивность", &bloom.strength, 0, 100, "%", false, false);
+            addIntSlider("Радиус рассеивания", &bloom.radius, 1, 8, "", false, false);
+            addIntSlider("Порог яркости", &bloom.threshold, 0, 90, "%", false, false);
+            addIntSlider("Время перехода", &bloom.transitionMs, 80, 500, " мс", false, false);
         } else {
-            // Tab 2: iOS 26-style Dock Icon Recolor (clean, zero filler copy)
             m_iconModeRowY = y - 2.0;
             y += 46.0;
             addSlider("Насыщенность", &m_config->icon_tint_strength, 0.0f, 1.0f, "%", false, false);
@@ -336,7 +351,7 @@ void SettingsWindow::rebuildControls() {
 }
 
 void SettingsWindow::open(wl_compositor *compositor, wl_shm *shm, xdg_wm_base *wmBase,
-                          DockConfig *config, SettingsMode mode, OnChangeCallback onChange) {
+                          DockConfig *config, SettingsMode mode, OnChangeCallback onChange, PreviewIcon previewIcon) {
     if (isOpen()) return;
     if (!compositor || !shm || !wmBase || !config) return;
 
@@ -345,6 +360,7 @@ void SettingsWindow::open(wl_compositor *compositor, wl_shm *shm, xdg_wm_base *w
     m_mode = mode;
     m_dockTab = 0;
     m_onChange = std::move(onChange);
+    m_previewIcon = std::move(previewIcon);
     m_configured = false;
     m_drag = DragTarget::None;
     m_activeSlider = -1;
@@ -381,7 +397,17 @@ void SettingsWindow::open(wl_compositor *compositor, wl_shm *shm, xdg_wm_base *w
     wl_surface_commit(m_surface);
 }
 
+void SettingsWindow::stopPreview() {
+    if (m_previewFrame) wl_callback_destroy(m_previewFrame);
+    m_previewFrame = nullptr;
+    m_previewTime = {};
+    m_previewTarget = 1;
+    for (auto &light : m_previewLight) light.snap(0.f);
+}
+
 void SettingsWindow::close() {
+    stopPreview();
+    m_previewIcon = {};
     m_drag = DragTarget::None;
     m_activeSlider = -1;
     m_configured = false;
@@ -455,6 +481,13 @@ void SettingsWindow::onPointerMotion(double x, double y) {
         updateColorSvAt(x, y);
     } else if (m_drag == DragTarget::ColorHue) {
         updateColorHueAt(x);
+    } else if (m_dockTab == kBloomTab && std::abs(y - kPreviewY) <= 47 &&
+               std::abs(x - m_width * 0.5) <= kPreviewPitch * 1.5) {
+        const int target = std::clamp(int((x - m_width * 0.5) / kPreviewPitch + 1.5), 0, 2);
+        if (target != m_previewTarget) {
+            m_previewTarget = target;
+            render();
+        }
     } else if (prevCloseHov != curCloseHov) {
         render();
     }
@@ -496,19 +529,30 @@ void SettingsWindow::onPointerButton(uint32_t button, uint32_t state, uint32_t s
         return;
     }
 
-    // Three tabs in Dock mode (Док | Стекло | Иконки)
     if (m_mode == SettingsMode::Dock &&
         m_mouseY >= kTabsY && m_mouseY <= kTabsY + kTabsH &&
         m_mouseX >= kPadX && m_mouseX <= m_width - kPadX) {
-        double segW = (m_width - kPadX * 2.0) / 3.0;
-        int idx = std::clamp(static_cast<int>((m_mouseX - kPadX) / segW), 0, 2);
+        double segW = (m_width - kPadX * 2.0) / kTabCount;
+        int idx = std::clamp(static_cast<int>((m_mouseX - kPadX) / segW), 0, kTabCount - 1);
         if (idx != m_dockTab) {
+            stopPreview();
             m_dockTab = idx;
             m_drag = DragTarget::None;
             m_activeSlider = -1;
             rebuildControls();
             render();
         }
+        return;
+    }
+
+    if (m_dockTab == kBloomTab && m_mouseY >= kPresetsY && m_mouseY <= kPresetsY + 36 &&
+        m_mouseX >= kPadX && m_mouseX <= m_width - kPadX) {
+        const double segment = (m_width - 2 * kPadX) / 3;
+        const int idx = std::clamp(int((m_mouseX - kPadX) / segment), 0, 2);
+        m_config->bloom = kPresets[idx];
+        m_config->hover_bloom = true;
+        if (m_onChange) m_onChange(false, false, true);
+        render();
         return;
     }
 
@@ -632,6 +676,64 @@ void SettingsWindow::onPointerButton(uint32_t button, uint32_t state, uint32_t s
     }
 }
 
+void SettingsWindow::drawBloomSettings(cairo_t *cr) {
+    const auto &cfg = m_config->bloom;
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - m_previewTime).count(), 0.f, 0.033f);
+    m_previewTime = now;
+    bool moving = false;
+    drawRoundedRect(cr, kPadX, 140, m_width - 2 * kPadX, 127, 10);
+    auto *background = cairo_pattern_create_linear(0, 140, 0, 267);
+    cairo_pattern_add_color_stop_rgb(background, 0, 0.105, 0.13, 0.18);
+    cairo_pattern_add_color_stop_rgb(background, 1, 0.055, 0.065, 0.09);
+    cairo_set_source(cr, background);
+    cairo_fill(cr);
+    cairo_pattern_destroy(background);
+    for (int i = 0; i < 3; ++i) {
+        auto &light = m_previewLight[i];
+        stepHoverBloom(light, m_config->hover_bloom && cfg.strength && i == m_previewTarget,
+                       dt, moving, cfg.transitionMs);
+        if (auto *icon = m_previewIcon(i)) {
+            paintDockIcon(cr, icon, m_width * 0.5 + (i - 1) * kPreviewPitch, kPreviewY,
+                          64, 64, 1, moving, cfg, light.val);
+        }
+    }
+    const char *hint = !m_config->hover_bloom ? "Подсветка выключена" :
+                       !cfg.strength ? "Интенсивность на нуле" : "Проведите курсором по значкам";
+    drawCenteredText(cr, hint, m_width * 0.5, 245, "Adwaita Sans 9", 0.80, 0.84, 0.9, 0.82);
+    if (moving && !m_previewFrame) {
+        static const wl_callback_listener listener = {
+            .done = [](void *data, wl_callback *cb, uint32_t) {
+                auto *self = static_cast<SettingsWindow *>(data);
+                wl_callback_destroy(cb);
+                self->m_previewFrame = nullptr;
+                self->render();
+            }
+        };
+        m_previewFrame = wl_surface_frame(m_surface);
+        wl_callback_add_listener(m_previewFrame, &listener, this);
+    }
+
+    drawText(cr, "Чем выше порог, тем меньше участков излучают свет.",
+             kPadX, 451, "Adwaita Sans 9", 0.72, 0.76, 0.82, 0.85);
+    drawText(cr, "Готовые варианты", kPadX, 492, "Adwaita Sans Medium 9.5", 0.90, 0.91, 0.94, 1);
+    const double segment = (m_width - 2 * kPadX) / 3;
+    drawRoundedRect(cr, kPadX, kPresetsY, 3 * segment, 36, 7);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
+    cairo_fill(cr);
+    for (int i = 0; i < 3; ++i) {
+        const bool active = m_config->hover_bloom && cfg == kPresets[i];
+        const double x = kPadX + segment * i;
+        if (active) {
+            drawRoundedRect(cr, x + 2, kPresetsY + 2, segment - 4, 32, 5);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
+            cairo_fill(cr);
+        }
+        drawCenteredText(cr, kPresetNames[i], x + segment / 2, kPresetsY + 18,
+                         "Adwaita Sans 9.5", 0.94, 0.95, 0.97, active ? 1 : 0.76);
+    }
+}
+
 void SettingsWindow::render() {
     if (!m_surface || !m_configured || !m_shm || !m_config) return;
 
@@ -674,16 +776,15 @@ void SettingsWindow::render() {
     cairo_line_to(cr, closeX - 4.5, closeY + 4.5);
     cairo_stroke(cr);
 
-    // Segmented 3-tab bar in Dock Settings (Док | Стекло | Иконки)
     if (m_mode == SettingsMode::Dock) {
         double segTotalW = m_width - kPadX * 2.0;
-        double segW = segTotalW / 3.0;
+        double segW = segTotalW / kTabCount;
         drawRoundedRect(cr, kPadX, kTabsY, segTotalW, kTabsH, 6.0);
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.045);
         cairo_fill(cr);
 
-        static const char *kTabNames[3] = {"Док", "Стекло", "Иконки"};
-        for (int i = 0; i < 3; ++i) {
+        static const char *kTabNames[kTabCount] = {"Док", "Стекло", "Иконки", "Блум"};
+        for (int i = 0; i < kTabCount; ++i) {
             double sx = kPadX + i * segW;
             if (i == m_dockTab) {
                 drawRoundedRect(cr, sx + 2.0, kTabsY + 2.0, segW - 4.0, kTabsH - 4.0, 5.0);
@@ -696,7 +797,7 @@ void SettingsWindow::render() {
         }
     }
 
-    // iOS 26 Icon Mode segmented selector (Tab 2)
+    if (m_dockTab == kBloomTab) drawBloomSettings(cr);
     if (m_iconModeRowY > 0.0) {
         double segTotalW = m_width - kPadX * 2.0;
         double segW = segTotalW / 3.0;
@@ -744,7 +845,7 @@ void SettingsWindow::render() {
 
         char valBuf[32];
         if (s.intValue) {
-            if (*s.intValue <= 0) std::snprintf(valBuf, sizeof(valBuf), "Авто");
+            if (s.intValue == &m_config->backdrop_fps && *s.intValue <= 0) std::snprintf(valBuf, sizeof(valBuf), "Авто");
             else std::snprintf(valBuf, sizeof(valBuf), "%d%s", *s.intValue, s.unit);
         } else if (std::string(s.unit) == "%") {
             std::snprintf(valBuf, sizeof(valBuf), "%d%%", static_cast<int>(std::round(curVal * 100.0f)));

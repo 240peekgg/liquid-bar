@@ -131,9 +131,11 @@ struct Spring1D {
 
 // The same critically damped response on both icons preserves total light
 // during a handoff. Reversals keep the current intensity and its velocity.
-inline void stepHoverBloom(Spring1D &light, bool hovered, float dt, bool &moving) {
+inline void stepHoverBloom(Spring1D &light, bool hovered, float dt, bool &moving, int transitionMs = 210) {
     if (!hovered && !light.val && !light.vel) return;
-    light.step(hovered ? 1.f : 0.f, 0.34f, 1.f, dt, 0.008f, 0.13f, moving);
+    // A critically damped step reaches 90% at omega*t = 3.88972.
+    float response = transitionMs * (0.001f * 6.2831853f / 3.88972f);
+    light.step(hovered ? 1.f : 0.f, response, 1.f, dt, 0.008f, 0.13f, moving);
 }
 
 // Volume-preserving Liquid Glass jelly squash-and-stretch factor from scalar velocity.

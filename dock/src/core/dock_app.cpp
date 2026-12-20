@@ -767,6 +767,12 @@ void DockApp::openDockSettings() {
                             updateBackdropOverlayWindow();
                             wakeRender();
                             if (m_launcher.isOpen()) m_launcher.onBackdropUpdated();
+                        }, [this](int i) -> cairo_surface_t * {
+                            if (size_t(i + 1) < m_items.size()) return getDockIconSurface(m_items[i + 1]);
+                            DockItem sample;
+                            static const char *names[] = {"folder", "web-browser", "utilities-terminal"};
+                            sample.iconName = sample.label = names[i];
+                            return getDockIconSurface(sample);
                         });
 }
 

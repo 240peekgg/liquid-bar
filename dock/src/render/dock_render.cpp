@@ -130,38 +130,9 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
         cairo_restore(cr);
     }
 
-    if (auto *icon = getDockIconSurface(item)) {
-        if (auto *art = iconArt(icon)) {
-            const double width = visW * iconFill, height = visH * iconFill;
-            // Keep both paints local. An integer clip avoids rasterizing a mask
-            // for fractional coordinates on every animated frame.
-            auto paint = [&](cairo_surface_t *surface, double cx, double cy, double span,
-                             double alpha, cairo_filter_t filter) {
-                const double sx = width / span, sy = height / span;
-                const double x = drawCx - cx * sx, y = drawCy - cy * sy;
-                const double left = std::floor(x) - 1, top = std::floor(y) - 1;
-                cairo_save(cr);
-                cairo_rectangle(cr, left, top,
-                                std::ceil(x + cairo_image_surface_get_width(surface) * sx) + 1 - left,
-                                std::ceil(y + cairo_image_surface_get_height(surface) * sy) + 1 - top);
-                cairo_clip(cr);
-                cairo_translate(cr, x, y);
-                cairo_scale(cr, sx, sy);
-                cairo_set_source_surface(cr, surface, 0, 0);
-                cairo_pattern_set_filter(cairo_get_source(cr), filter);
-                cairo_paint_with_alpha(cr, alpha);
-                cairo_restore(cr);
-            };
-            paint(icon, art->centerX, art->centerY, art->span, itemAlpha,
-                  m_animating ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BEST);
-            if (item.hoverBloom.val > 0.015f) {
-                if (auto *light = art->highlights(icon)) {
-                    const double core = cairo_image_surface_get_width(light) * 0.5;
-                    paint(light, core, core, core, itemAlpha * item.hoverBloom.val * 0.72, CAIRO_FILTER_BILINEAR);
-                }
-            }
-        }
-    }
+    if (auto *icon = getDockIconSurface(item))
+        paintDockIcon(cr, icon, drawCx, drawCy, visW, visH, itemAlpha, m_animating,
+                      m_config.bloom, item.hoverBloom.val);
 
     if (m_config.show_indicators && item.runningGlow > 0.01f) {
         double runA = std::clamp(double(item.runningGlow), 0.0, 1.0) * (1.0 - 0.65 * std::clamp(double(dragLift), 0.0, 1.0));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config.h"
 #include <cairo.h>
 
 namespace liquiddock {
@@ -19,14 +20,19 @@ struct IconArt {
     double centerX, centerY, span;
     float widthRatio = 1.f, heightRatio = 1.f;
     cairo_surface_t *bloom = nullptr;
+    int cachedRadius = 0, cachedThreshold = -1;
     ~IconArt() { if (bloom) cairo_surface_destroy(bloom); }
     IconArt(const IconArt &) = delete;
     IconArt &operator=(const IconArt &) = delete;
     explicit IconArt(cairo_surface_t *source);
-    cairo_surface_t *highlights(cairo_surface_t *source);
+    cairo_surface_t *highlights(cairo_surface_t *source, const BloomConfig &cfg = {});
 };
 
 // Attached to the source surface, so eviction and tint changes drop both caches.
 IconArt *iconArt(cairo_surface_t *source);
+
+void paintDockIcon(cairo_t *cr, cairo_surface_t *icon, double drawCx, double drawCy,
+                   double visW, double visH, double alpha, bool moving,
+                   const BloomConfig &cfg, float intensity);
 
 } // namespace liquiddock

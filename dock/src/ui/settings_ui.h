@@ -1,6 +1,8 @@
 #pragma once
 
 #include "config.h"
+#include "dock_anim.h"
+#include <chrono>
 #include "shm_buffer.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -21,11 +23,12 @@ class SettingsWindow {
 public:
     using OnChangeCallback = std::function<void(bool layoutChanged, bool clockChanged, bool persist)>;
 
+    using PreviewIcon = std::function<cairo_surface_t *(int)>;
     SettingsWindow() = default;
     ~SettingsWindow();
 
     void open(wl_compositor *compositor, wl_shm *shm, xdg_wm_base *wmBase,
-              DockConfig *config, SettingsMode mode, OnChangeCallback onChange);
+              DockConfig *config, SettingsMode mode, OnChangeCallback onChange, PreviewIcon previewIcon);
     void close();
     bool isOpen() const { return m_surface != nullptr; }
     wl_surface *surface() const { return m_surface; }
@@ -83,7 +86,14 @@ private:
     DockConfig *m_config = nullptr;
     OnChangeCallback m_onChange;
     SettingsMode m_mode = SettingsMode::Dock;
-    int m_dockTab = 0; // 0 = Док, 1 = Стекло, 2 = Иконки
+    int m_dockTab = 0;
+    void drawBloomSettings(cairo_t *cr);
+    void stopPreview();
+    PreviewIcon m_previewIcon;
+    int m_previewTarget = 1;
+    Spring1D m_previewLight[3]{};
+    wl_callback *m_previewFrame = nullptr;
+    std::chrono::steady_clock::time_point m_previewTime{};
 
     int m_width = 460;
     int m_height = 564;

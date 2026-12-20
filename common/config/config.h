@@ -14,6 +14,14 @@ enum class DockPosition {
     Right
 };
 
+struct BloomConfig {
+    int strength = 72;
+    int radius = 6;
+    int threshold = 36;
+    int transitionMs = 210;
+    bool operator==(const BloomConfig &) const = default;
+};
+
 struct DockConfig {
     // Dock Layout & Behavior
     DockPosition position = DockPosition::Bottom;
@@ -31,6 +39,7 @@ struct DockConfig {
     bool show_tooltips = true;
     bool show_indicators = true;
     bool hover_bloom = true;
+    BloomConfig bloom;
 
     // Performance
     int backdrop_fps = 0; // 0 = native monitor refresh rate (VSync), or manual 10..360 FPS

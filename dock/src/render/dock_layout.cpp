@@ -196,9 +196,9 @@ void DockApp::updateAnimations(float rawDt) {
 
     computeLayout();
     m_hoveredIdx = itemUnderPointer();
-    const int lit = m_config.hover_bloom && !m_launcher.isOpen() ? m_hoveredIdx : -1;
+    const int lit = m_config.hover_bloom && m_config.bloom.strength && !m_launcher.isOpen() ? m_hoveredIdx : -1;
     for (size_t i = 0; i < m_items.size(); ++i)
-        stepHoverBloom(m_items[i].hoverBloom, int(i) == lit, dt, stillMoving);
+        stepHoverBloom(m_items[i].hoverBloom, int(i) == lit, dt, stillMoving, m_config.bloom.transitionMs);
     if (m_hoveredIdx < 0 || m_items[m_hoveredIdx].id != m_previewDismissedId) {
         m_previewDismissedId.clear();
     }

@@ -192,6 +192,10 @@ DockConfig loadConfig() {
         else if (key == "show_tooltips") cfg.show_tooltips = parseBool(val);
         else if (key == "show_indicators") cfg.show_indicators = parseBool(val);
         else if (key == "hover_bloom") cfg.hover_bloom = parseBool(val);
+        else if (key == "bloom_transition_ms") cfg.bloom.transitionMs = std::clamp(parseInt(val, BloomConfig{}.transitionMs), 80, 500);
+        else if (key == "bloom_threshold") cfg.bloom.threshold = std::clamp(parseInt(val, BloomConfig{}.threshold), 0, 90);
+        else if (key == "bloom_radius") cfg.bloom.radius = std::clamp(parseInt(val, BloomConfig{}.radius), 1, 8);
+        else if (key == "bloom_strength") cfg.bloom.strength = std::clamp(parseInt(val, BloomConfig{}.strength), 0, 100);
         else if (key == "backdrop_fps") {
             int fps = parseInt(val, 0);
             cfg.backdrop_fps = fps <= 0 ? 0 : std::clamp(fps, 10, 360);
@@ -277,6 +281,10 @@ bool saveConfig(const DockConfig &cfg) {
     out << "show_tooltips = " << (cfg.show_tooltips ? "true" : "false") << "\n";
     out << "show_indicators = " << (cfg.show_indicators ? "true" : "false") << "\n";
     out << "hover_bloom = " << (cfg.hover_bloom ? "true" : "false") << "\n";
+    out << "bloom_transition_ms = " << cfg.bloom.transitionMs << "\n";
+    out << "bloom_threshold = " << cfg.bloom.threshold << "\n";
+    out << "bloom_radius = " << cfg.bloom.radius << "\n";
+    out << "bloom_strength = " << cfg.bloom.strength << "\n";
     out << "backdrop_fps = " << cfg.backdrop_fps << "\n\n";
 
     out << "[glass]\n";

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 using namespace liquiddock;
@@ -56,6 +57,15 @@ int main() {
     assert((spill & 255) == 0);
     assert(pixel(light, mid + mid / 2, mid) == 0);
     assert(pixel(light, 0, 0) == 0);
+    BloomConfig profile;
+    profile.radius = 1;
+    assert(art->highlights(source, profile) == light);
+    assert(pixel(light, mid / 2 - 2, mid) != spill);
+    profile.threshold = 90;
+    assert(art->highlights(source, profile) == light);
+    assert(pixel(light, mid / 2 - 2, mid) == 0);
+    art->highlights(source);
+    assert(pixel(light, mid / 2 - 2, mid) == spill);
     cairo_surface_destroy(source);
 
     // A dark opaque icon should not receive a generic silhouette.
@@ -78,6 +88,11 @@ int main() {
     assert(saveConfig(config) && !loadConfig().hover_bloom);
     config.hover_bloom = true;
     assert(saveConfig(config) && loadConfig().hover_bloom);
+    config.bloom = {95, 4, 17, 350};
+    assert(saveConfig(config) && loadConfig().bloom == config.bloom);
+    std::ofstream(configFilePath()) << "[dock]\nbloom_strength = -1\nbloom_radius = 99\n"
+                                     "bloom_threshold = 777\nbloom_transition_ms = 9\n";
+    assert(loadConfig().bloom == (BloomConfig{0, 8, 90, 80}));
     std::filesystem::remove_all(dir);
     std::cout << "Icon alignment, highlight isolation, caching and persistence passed\n";
 }
