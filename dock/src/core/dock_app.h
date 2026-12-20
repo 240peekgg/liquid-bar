@@ -79,6 +79,7 @@ struct DockItem {
     float bouncePhase = 0.0f;
     Spring1D presenceSpring{1.0f, 0.0f}; // 0 -> 1 bouncy pop-in, 1 -> 0 smooth collapse
     bool removing = false;
+    float hoverBloom = 0.0f;
     float runningGlow = 0.0f;            // smooth 0 -> 1 indicator appearance
     Spring1D activeGlowSpring{0.0f, 0.0f}; // elastic active indicator morph
     float minDim = 0.0f;                 // smooth 0 -> 1 minimized/desktop-peek dimming
@@ -210,7 +211,7 @@ private:
     void closeContextMenu();
     int menuItemAt(double x, double y) const;
     void handleContextMenuClick(int idx);
-    cairo_surface_t *getDockIconSurface(const std::string &iconName, const std::string &label);
+    cairo_surface_t *getDockIconSurface(const DockItem &item);
     void clearTintedIconCache();
 
     bool isHorizontal() const {
@@ -353,6 +354,7 @@ private:
     bool m_pointerInsideDock = false;
     double m_mouseX = -1000.0;
     double m_mouseY = -1000.0;
+    float m_restIconSize = 46.f;
     int m_hoveredIdx = -1;
     std::string m_pressedId;
     double m_pressStartX = 0.0;
@@ -370,7 +372,6 @@ private:
 
     // Visibility & Liquid Glass jelly springs (1.0 = shown, 0.0 = hidden under screen edge)
     Spring1D m_visSpring{1.0f, 0.0f};
-    Spring1D m_pillSpanSpring{0.0f, 0.0f};
     float m_visibility = 1.0f; // clamped opacity driver (0..1)
     float m_tooltipAlpha = 0.0f;
     Spring1D m_tooltipSlideSpring{0.0f, 0.0f}; // elastic pop-in/out

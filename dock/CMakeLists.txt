@@ -14,6 +14,7 @@ add_executable(liquid-dock
     src/core/dock_window_logic.h
     src/wayland/dock_wayland.cpp
     src/input/dock_input.cpp
+    src/render/icon_art.cpp
     src/render/dock_cairo_helpers.h
     src/render/dock_layout.cpp
     src/render/dock_render.cpp

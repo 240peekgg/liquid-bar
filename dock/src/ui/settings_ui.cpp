@@ -244,17 +244,20 @@ void SettingsWindow::rebuildControls() {
 
     double y = (m_mode == SettingsMode::Dock) ? (kTabsY + kTabsH + 22.0) : (kTopBarH + 20.0);
 
+    const bool dockLayout = m_mode == SettingsMode::Dock && m_dockTab == 0;
+    constexpr double rowHeight = 38.0;
+    if (dockLayout) y += 6.0;
     auto addSlider = [&](const char *label, float *val, float mn, float mx, const char *unit, bool layout, bool clk) {
         m_sliders.push_back({label, val, nullptr, mn, mx, unit, layout, clk, y});
-        y += 31.0;
+        y += dockLayout ? rowHeight : 31.0;
     };
     auto addIntSlider = [&](const char *label, int *val, float mn, float mx, const char *unit, bool layout, bool clk) {
         m_sliders.push_back({label, nullptr, val, mn, mx, unit, layout, clk, y});
-        y += 31.0;
+        y += dockLayout ? rowHeight : 31.0;
     };
     auto addToggle = [&](const char *label, bool *val, bool layout, bool clk) {
         m_toggles.push_back({label, val, layout, clk, y});
-        y += 29.0;
+        y += dockLayout ? rowHeight : 29.0;
     };
     auto placeColorPicker = [&](double cardY) {
         m_hasColorPicker = true;
@@ -280,14 +283,14 @@ void SettingsWindow::rebuildControls() {
             addSlider("Отступ от края", &m_config->margin_edge, 0.0f, 32.0f, "px", true, false);
             addSlider("Скругление", &m_config->corner_radius, 0.0f, 36.0f, "px", false, false);
 
-            y += 6.0;
-            m_posRowY = y;
-            y += 40.0;
+            m_posRowY = y - 12.0;
+            y += rowHeight + 14.0;
 
             addToggle("Автоскрытие", &m_config->auto_hide, true, false);
             addToggle("Скрывать в полном экране", &m_config->hide_on_fullscreen, false, false);
             addToggle("Скрывать при развёрнутом окне", &m_config->dodge_maximized, false, false);
             addToggle("Подписи при наведении", &m_config->show_tooltips, false, false);
+            addToggle("Подсветка при наведении", &m_config->hover_bloom, false, false);
             addToggle("Индикаторы открытых окон", &m_config->show_indicators, true, false);
         } else if (m_dockTab == 1) {
             addToggle("Жидкое стекло", &m_config->glass_enabled, false, false);
@@ -755,6 +758,9 @@ void SettingsWindow::render() {
 
     // Position row
     if (m_posRowY > 0.0) {
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+        cairo_rectangle(cr, kPadX, m_posRowY + 38.0, m_width - 2 * kPadX, 1.0);
+        cairo_fill(cr);
         drawText(cr, "Положение", kPadX, m_posRowY + 12.0, "Adwaita Sans 9.5", 0.88, 0.89, 0.92, 0.92);
         static const char *kPosLabels[4] = {"Снизу", "Сверху", "Слева", "Справа"};
         static const DockPosition kPosVals[4] = {

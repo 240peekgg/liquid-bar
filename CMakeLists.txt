@@ -26,6 +26,12 @@ if(BUILD_TESTING)
     target_compile_options(test_animations PRIVATE -O2 -UNDEBUG -Wall -Wextra)
     add_test(NAME test_animations COMMAND test_animations)
 
+    add_executable(test_icon_art tests/test_icon_art.cpp dock/src/render/icon_art.cpp)
+    target_include_directories(test_icon_art PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dock/src/render")
+    target_link_libraries(test_icon_art PRIVATE liquid_common)
+    target_compile_options(test_icon_art PRIVATE -UNDEBUG -Wall -Wextra)
+    add_test(NAME test_icon_art COMMAND test_icon_art)
+
     add_executable(test_launcher_index tests/test_launcher_index.cpp)
     target_link_libraries(test_launcher_index PRIVATE launcher_index)
     target_compile_options(test_launcher_index PRIVATE -UNDEBUG -Wall -Wextra)

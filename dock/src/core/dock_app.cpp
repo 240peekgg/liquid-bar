@@ -518,6 +518,7 @@ void DockApp::rebuildItems() {
         Spring1D offsetSpring{0.0f, 0.0f};
         float bouncePhase = 0.0f;
         Spring1D presenceSpring{1.0f, 0.0f};
+        float hoverBloom = 0.0f;
         float runningGlow = 0.0f;
         Spring1D activeGlowSpring{0.0f, 0.0f};
         float minDim = 0.0f;
@@ -533,7 +534,7 @@ void DockApp::rebuildItems() {
         const auto &it = m_items[i];
         prevAnim[it.id] = {
             it.scaleSpring, it.pressSpring, it.offsetSpring, it.bouncePhase, it.presenceSpring,
-            it.runningGlow, it.activeGlowSpring, it.minDim,
+            it.hoverBloom, it.runningGlow, it.activeGlowSpring, it.minDim,
             it.restCx, it.restCy, it.cx, it.cy, it.drawSize, static_cast<int>(i)
         };
     }
@@ -545,6 +546,7 @@ void DockApp::rebuildItems() {
             item.offsetSpring = it->second.offsetSpring;
             item.bouncePhase = it->second.bouncePhase;
             item.presenceSpring = it->second.presenceSpring;
+            item.hoverBloom = it->second.hoverBloom;
             item.runningGlow = it->second.runningGlow;
             item.activeGlowSpring = it->second.activeGlowSpring;
             item.minDim = it->second.minDim;

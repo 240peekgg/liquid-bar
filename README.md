@@ -43,6 +43,7 @@ Liquid Bar состоит из двух приложений на C++20. Док 
      - Наведение на иконку с 2+ окнами (через `550 мс`) открывает GPU-ускоренное Liquid Glass окно с живыми PipeWire-миниатюрами, кнопкой закрытия `×`, закрытием средней кнопкой мыши и плавным скроллом.
      - Колёсико мыши над иконкой быстро переключает окна приложения по кругу.
    - **Встроенный лаунчер приложений с поиском** (кнопки питания: Сон / Перезагрузка / Завершение работы, закрепление ПКМ).
+   - **Подсветка при наведении** включена по умолчанию. Яркие участки значка мягко рассеивают свет с сохранением цвета. Переключатель находится в *Настройки дока → Док* (`hover_bloom` в разделе `[dock]`). После остановки анимации эффект не запрашивает новые кадры.
    - **Встроенное окно настроек** (ПКМ по доку -> *Настройки дока…*) с live-применением и hot-reload конфига `~/.config/liquid-dock/config.ini`.
 
 2. **`liquid-notify`** (`notify/`) — Wayland Liquid Glass демон уведомлений:
@@ -257,5 +258,5 @@ liquid-bar/
 │       └── render/                  # Вёрстка карточек, анимации и Liquid Glass рендер
 ├── systemd/                         # User-юниты liquid-dock.service и liquid-notify.service
 ├── scripts/                         # install.sh, uninstall.sh, hide-plasma-panel.sh, toggle-dock.sh (с бэкапом Plasma и systemd)
-└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection, test_plasma_panel, test_launcher_index
+└── tests/                           # test_animations, test_window_logic, test_glass_state, test_monitor_selection, test_plasma_panel, test_launcher_index, test_icon_art
 ```

@@ -30,6 +30,7 @@ struct DockConfig {
     bool dodge_maximized = true;
     bool show_tooltips = true;
     bool show_indicators = true;
+    bool hover_bloom = true;
 
     // Performance
     int backdrop_fps = 0; // 0 = native monitor refresh rate (VSync), or manual 10..360 FPS

@@ -1,5 +1,6 @@
 #include "core/dock_app.h"
 #include "render/dock_cairo_helpers.h"
+#include "icon_art.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,11 +25,9 @@ void DockApp::clearTintedIconCache() {
     m_tintedIconCache.clear();
 }
 
-cairo_surface_t *DockApp::getDockIconSurface(const std::string &iconName, const std::string &label) {
-    cairo_surface_t *base = m_catalog.getIconSurface(iconName, label);
-    if (!base || m_config.icon_tint_mode == 0) {
-        return base;
-    }
+cairo_surface_t *DockApp::getDockIconSurface(const DockItem &item) {
+    if (!item.isLauncher && m_config.icon_tint_mode == 0)
+        return m_catalog.getIconSurface(item.iconName, item.label);
 
     if (m_cachedTintMode != m_config.icon_tint_mode ||
         std::abs(m_cachedTintR - m_config.icon_tint_r) > 0.003f ||
@@ -43,11 +42,27 @@ cairo_surface_t *DockApp::getDockIconSurface(const std::string &iconName, const 
         m_cachedTintStr = m_config.icon_tint_strength;
     }
 
-    std::string key = iconName + "|" + label;
+    std::string key = item.isLauncher ? "__launcher__" :
+                      (item.iconName.empty() ? "__fb_" + item.label : item.iconName);
     if (auto it = m_tintedIconCache.find(key); it != m_tintedIconCache.end()) {
         return it->second;
     }
 
+    if (m_tintedIconCache.size() >= 96) clearTintedIconCache();
+    if (item.isLauncher) {
+        constexpr int size = 128;
+        auto *tile = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+        auto *cr = cairo_create(tile);
+        drawSearchLauncherIcon(cr, size / 2, size / 2, size, 1.0,
+                               m_config.icon_tint_mode, m_config.icon_tint_r,
+                               m_config.icon_tint_g, m_config.icon_tint_b,
+                               m_config.icon_tint_strength);
+        cairo_destroy(cr);
+        m_tintedIconCache[key] = tile;
+        return tile;
+    }
+    auto *base = m_catalog.getIconSurface(item.iconName, item.label);
+    if (!base) return nullptr;
     cairo_surface_t *tinted = createIos26TintedSurface(
         base, m_config.icon_tint_mode,
         m_config.icon_tint_r, m_config.icon_tint_g, m_config.icon_tint_b,
@@ -101,18 +116,6 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
     else if (m_config.position == DockPosition::Left) drawCx += floatPx;
     else drawCx -= floatPx;
 
-    if (item.isLauncher) {
-        cairo_save(cr);
-        cairo_translate(cr, drawCx, drawCy);
-        cairo_scale(cr, iconSx, iconSy);
-        drawSearchLauncherIcon(cr, 0.0, 0.0, item.drawSize * popScale, itemAlpha,
-                               m_config.icon_tint_mode, m_config.icon_tint_r,
-                               m_config.icon_tint_g, m_config.icon_tint_b,
-                               m_config.icon_tint_strength);
-        cairo_restore(cr);
-        return;
-    }
-
     if (dragLift > 0.02f) {
         cairo_save(cr);
         cairo_translate(cr, item.cx, item.cy + (isHorizontal() ? 4.0 : 0.0));
@@ -127,18 +130,36 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
         cairo_restore(cr);
     }
 
-    cairo_surface_t *icon = getDockIconSurface(item.iconName, item.label);
-    if (icon) {
-        int iw = cairo_image_surface_get_width(icon);
-        int ih = cairo_image_surface_get_height(icon);
-        if (iw > 0 && ih > 0) {
-            cairo_save(cr);
-            cairo_translate(cr, drawCx - visW * 0.5, drawCy - visH * 0.5);
-            cairo_scale(cr, visW / double(iw), visH / double(ih));
-            cairo_set_source_surface(cr, icon, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), m_animating ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BEST);
-            cairo_paint_with_alpha(cr, itemAlpha);
-            cairo_restore(cr);
+    if (auto *icon = getDockIconSurface(item)) {
+        if (auto *art = iconArt(icon)) {
+            const double width = visW * iconFill, height = visH * iconFill;
+            // Keep both paints local. An integer clip avoids rasterizing a mask
+            // for fractional coordinates on every animated frame.
+            auto paint = [&](cairo_surface_t *surface, double cx, double cy, double span,
+                             double alpha, cairo_filter_t filter) {
+                const double sx = width / span, sy = height / span;
+                const double x = drawCx - cx * sx, y = drawCy - cy * sy;
+                const double left = std::floor(x) - 1, top = std::floor(y) - 1;
+                cairo_save(cr);
+                cairo_rectangle(cr, left, top,
+                                std::ceil(x + cairo_image_surface_get_width(surface) * sx) + 1 - left,
+                                std::ceil(y + cairo_image_surface_get_height(surface) * sy) + 1 - top);
+                cairo_clip(cr);
+                cairo_translate(cr, x, y);
+                cairo_scale(cr, sx, sy);
+                cairo_set_source_surface(cr, surface, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(cr), filter);
+                cairo_paint_with_alpha(cr, alpha);
+                cairo_restore(cr);
+            };
+            paint(icon, art->centerX, art->centerY, art->span, itemAlpha,
+                  m_animating ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BEST);
+            if (item.hoverBloom > 0.01f) {
+                if (auto *light = art->highlights(icon)) {
+                    const double core = cairo_image_surface_get_width(light) * 0.5;
+                    paint(light, core, core, core, itemAlpha * item.hoverBloom * 0.72, CAIRO_FILTER_BILINEAR);
+                }
+            }
         }
     }
 
@@ -148,12 +169,13 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
         double glow = std::clamp(glowRaw, 0.0, 1.0);
         double dim = std::clamp(double(item.minDim), 0.0, 1.0);
 
+        const double inset = (m_config.padding_y + m_restIconSize * (1 - iconFill) * 0.5) * 0.5;
         double dotX = item.cx;
         double dotY = item.cy;
-        if (m_config.position == DockPosition::Bottom) dotY = m_pillY + m_pillH - 3.9;
-        else if (m_config.position == DockPosition::Top) dotY = m_pillY + 3.9;
-        else if (m_config.position == DockPosition::Left) dotX = m_pillX + 3.9;
-        else dotX = m_pillX + m_pillW - 3.9;
+        if (m_config.position == DockPosition::Bottom) dotY = m_pillY + m_pillH - inset;
+        else if (m_config.position == DockPosition::Top) dotY = m_pillY + inset;
+        else if (m_config.position == DockPosition::Left) dotX = m_pillX + inset;
+        else dotX = m_pillX + m_pillW - inset;
 
         int winCount = static_cast<int>(item.windowUuids.size());
         int dotCount = std::clamp(winCount, 1, 3);
@@ -387,12 +409,14 @@ void DockApp::renderUiToCairo(bool drawFallbackPill) {
         if (m_separatorPos > 0.0f && m_separatorAlpha > 0.01f) {
             cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24 * m_separatorAlpha * visAlpha);
             cairo_set_line_width(cr, 1.0);
+            const double half = m_restIconSize * iconFill * 0.43;
+            const double center = isHorizontal() ? m_pillY + m_pillH * 0.5 : m_pillX + m_pillW * 0.5;
             if (isHorizontal()) {
-                cairo_move_to(cr, m_separatorPos, m_pillY + 11.0);
-                cairo_line_to(cr, m_separatorPos, m_pillY + m_pillH - 11.0);
+                cairo_move_to(cr, m_separatorPos, center - half);
+                cairo_line_to(cr, m_separatorPos, center + half);
             } else {
-                cairo_move_to(cr, m_pillX + 11.0, m_separatorPos);
-                cairo_line_to(cr, m_pillX + m_pillW - 11.0, m_separatorPos);
+                cairo_move_to(cr, center - half, m_separatorPos);
+                cairo_line_to(cr, center + half, m_separatorPos);
             }
             cairo_stroke(cr);
         }

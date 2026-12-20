@@ -1,5 +1,6 @@
 #include "core/dock_app.h"
 #include "render/dock_cairo_helpers.h"
+#include "icon_art.h"
 
 #include <algorithm>
 #include <cmath>
@@ -45,7 +46,7 @@ int DockApp::itemUnderPointer() const {
         float curPrimary = horiz ? m_items[i].cx : m_items[i].cy;
         if (interactive) {
             float dPrimary = std::abs(cursorPrimary - curPrimary);
-            float hitHalf = (m_items[i].drawSize + m_config.icon_spacing) * 0.56f;
+            float hitHalf = (m_items[i].drawSize + m_config.icon_spacing * m_restIconSize / m_config.icon_size) * 0.5f;
             if (dPrimary <= hitHalf && dPrimary < bestDist) {
                 bestDist = dPrimary;
                 result = static_cast<int>(i);
@@ -193,37 +194,17 @@ void DockApp::updateAnimations(float rawDt) {
         }
     }
 
-    // Step elastic pill primary span spring (drives Liquid Glass pill breathing & cross-axis jelly squish!)
-    float desiredPillPrimary = 0.0f;
-    {
-        int sepAfterIdx = -1;
-        float unpinnedP = 0.0f;
-        for (size_t i = 0; i < m_items.size(); ++i) {
-            float p = std::clamp(m_items[i].presenceSpring.val, 0.0f, 1.0f);
-            if (!m_items[i].pinned) unpinnedP = std::max(unpinnedP, p);
-            if (sepAfterIdx < 0 && i + 1 < m_items.size() && m_items[i].pinned && !m_items[i + 1].pinned) {
-                sepAfterIdx = static_cast<int>(i);
-            }
-        }
-        float sepGap = (sepAfterIdx >= 0) ? (14.0f * unpinnedP) : 0.0f;
-        for (size_t i = 0; i < m_items.size(); ++i) {
-            float p = std::clamp(m_items[i].presenceSpring.val, 0.0f, 1.0f);
-            float s = std::max(0.75f, m_items[i].scaleSpring.val);
-            desiredPillPrimary += (m_config.icon_size * s) * p;
-            if (i > 0) desiredPillPrimary += m_config.icon_spacing * p;
-        }
-        desiredPillPrimary += sepGap + m_config.padding_x * 2.0f;
-    }
-    if (m_pillSpanSpring.val <= 1.0f) {
-        m_pillSpanSpring.snap(desiredPillPrimary);
-    } else {
-        m_pillSpanSpring.step(desiredPillPrimary, 0.32f, 0.58f, dt, 0.35f, 2.5f, stillMoving);
-    }
-
-    // Recompute layout immediately so tooltip tracking uses current-frame coordinates (zero 1-frame lag!)
     computeLayout();
-
     m_hoveredIdx = itemUnderPointer();
+    for (int i = 0; i < int(m_items.size()); ++i) {
+        auto &intensity = m_items[i].hoverBloom;
+        bool lit = m_config.hover_bloom && i == m_hoveredIdx && !m_launcher.isOpen();
+        // Shorten the tail on a direct switch so a fast swipe never lights up the whole row.
+        if (lit || intensity > 0.f) {
+            float rate = lit ? 28.f : (m_hoveredIdx >= 0 ? 72.f : 34.f);
+            intensity = expApproach(intensity, lit ? 1.f : 0.f, rate, dt, 0.025f, stillMoving);
+        }
+    }
     if (m_hoveredIdx < 0 || m_items[m_hoveredIdx].id != m_previewDismissedId) {
         m_previewDismissedId.clear();
     }
@@ -268,27 +249,14 @@ void DockApp::updateTooltipTracking(float dt, bool &stillMoving) {
 
     if (m_hoveredIdx >= 0 && m_hoveredIdx < static_cast<int>(m_items.size())) {
         const auto &hov = m_items[m_hoveredIdx];
-        const float base = m_config.icon_size;
         const float p = std::clamp(hov.presenceSpring.val, 0.0f, 1.0f);
-        const float restingLift = (hov.drawSize - base) * 0.46f * p;
-        float baseCenterY = m_pillY + m_pillH * 0.5f;
-        float baseCenterX = m_pillX + m_pillW * 0.5f;
-
+        const float lift = (hov.drawSize - m_restIconSize) * iconFill * 0.5f * p;
+        const float pillHalf = (isHorizontal() ? m_pillH : m_pillW) * 0.5f;
+        const float center = (isHorizontal() ? m_pillY : m_pillX) + pillHalf;
+        const float extent = std::max(pillHalf, lift + hov.drawSize * iconFill * 0.5f);
+        const bool inward = m_config.position == DockPosition::Top || m_config.position == DockPosition::Left;
         float targetAnchorPrimary = isHorizontal() ? hov.cx : hov.cy;
-        float targetCross = 0.0f;
-        if (m_config.position == DockPosition::Bottom) {
-            float steadyCy = baseCenterY - restingLift;
-            targetCross = std::max(4.0f, steadyCy - hov.drawSize * 0.5f - 10.0f);
-        } else if (m_config.position == DockPosition::Top) {
-            float steadyCy = baseCenterY + restingLift;
-            targetCross = steadyCy + hov.drawSize * 0.5f + 10.0f;
-        } else if (m_config.position == DockPosition::Left) {
-            float steadyCx = baseCenterX + restingLift;
-            targetCross = steadyCx + hov.drawSize * 0.5f + 10.0f;
-        } else {
-            float steadyCx = baseCenterX - restingLift;
-            targetCross = std::max(4.0f, steadyCx - hov.drawSize * 0.5f - 10.0f);
-        }
+        float targetCross = center + (inward ? 1.f : -1.f) * (extent + 9.f);
 
         if (hov.id != m_lastTooltipId) {
             if (m_tooltipAlpha < 0.08f || m_tooltipCxSpring.val < 0.0f) {
@@ -334,8 +302,7 @@ void DockApp::updateTooltipTracking(float dt, bool &stillMoving) {
 
 void DockApp::computeLayout() {
     const bool horiz = isHorizontal();
-    const float base = m_config.icon_size;
-    const float spacing = m_config.icon_spacing;
+    const float size = m_config.icon_size;
     const float edgeMargin = m_config.margin_edge;
 
     int sepAfterIdx = -1;
@@ -349,35 +316,42 @@ void DockApp::computeLayout() {
             sepAfterIdx = static_cast<int>(i);
         }
     }
-    const float sepGap = (sepAfterIdx >= 0) ? (14.0f * unpinnedPresence) : 0.0f;
-    m_separatorAlpha = (sepAfterIdx >= 0) ? unpinnedPresence : 0.0f;
-
-    float totalPrimary = 0.0f;
-    float restTotalPrimary = 0.0f;
+    m_separatorAlpha = sepAfterIdx >= 0 ? unpinnedPresence : 0.f;
+    // Leave one normal visual gap on either side of the 1px separator.
+    float spacing = m_config.icon_spacing;
+    float sepGap = (spacing + size * (1.f - iconFill) + 1.f) * m_separatorAlpha;
+    float restTotalPrimary = sepGap;
+    float magnifiedExtra = 0;
     for (size_t i = 0; i < m_items.size(); ++i) {
-        float p = std::clamp(m_items[i].presenceSpring.val, 0.0f, 1.0f);
-        float s = std::max(0.75f, m_items[i].scaleSpring.val);
-        m_items[i].drawSize = base * s;
-        totalPrimary += m_items[i].drawSize * p;
-        restTotalPrimary += base * p;
-        if (i > 0) {
-            totalPrimary += spacing * p;
-            restTotalPrimary += spacing * p;
-        }
+        auto &item = m_items[i];
+        float p = std::clamp(item.presenceSpring.val, 0.0f, 1.0f);
+        restTotalPrimary += (size + (i ? spacing : 0.f)) * p;
+        magnifiedExtra += size * (std::max(0.75f, item.scaleSpring.val) - 1.f) * p;
     }
-    totalPrimary += sepGap;
-    restTotalPrimary += sepGap;
+    // Fit long rows once at rest. Limit additional zoom before moving the outer
+    // icons off screen. Rest centers remain independent of pointer movement.
+    const float available = std::max(1.f, (horiz ? m_surfaceW : m_surfaceH)
+                                         - 2.f * (m_config.padding_x + std::max(1.f, edgeMargin)));
+    float fit = std::min(1.f, available / std::max(1.f, restTotalPrimary));
+    restTotalPrimary *= fit;
+    spacing *= fit;
+    sepGap *= fit;
+    m_restIconSize = size * fit;
+    const float base = m_restIconSize;
+    float zoom = magnifiedExtra > 0 ? std::clamp((available - restTotalPrimary) / magnifiedExtra, 0.f, fit) : fit;
+    for (auto &item : m_items)
+        item.drawSize = base + size * zoom * (std::max(0.75f, item.scaleSpring.val) - 1.f);
+    float totalPrimary = restTotalPrimary + zoom * magnifiedExtra;
 
     const float rawPillPrimary = totalPrimary + m_config.padding_x * 2.0f;
-    const float springPillPrimary = (m_pillSpanSpring.val > 4.0f) ? m_pillSpanSpring.val : rawPillPrimary;
     const float restPillPrimary = restTotalPrimary + m_config.padding_x * 2.0f;
     const float pillCross = base + m_config.padding_y * 2.0f;
 
-    // Combine real-time Liquid Glass jelly deformation from BOTH reveal spring AND width-morph spring!
+    // The icon springs already animate the row. A second span spring would
+    // change the end margins every time the pointer passes over an icon.
     JellyScale visJelly = computeSignedJellyScale(m_visSpring.vel, 0.015f, 0.048f);
-    JellyScale spanJelly = computeSignedJellyScale(m_pillSpanSpring.vel, 0.00050f, 0.052f);
-    float pillPrimary = std::max({40.0f, totalPrimary + m_config.padding_x, springPillPrimary * visJelly.perp});
-    float jellyCross = std::max(28.0f, pillCross * visJelly.along * spanJelly.perp);
+    float pillPrimary = rawPillPrimary;
+    float jellyCross = std::max(28.f, pillCross * visJelly.along);
 
     // m_visSpring.val naturally overshoots ~1.07 on reveal so the dock bounces smoothly past rest!
     const float hideOffset = (1.0f - m_visSpring.val) * (pillCross + edgeMargin + 18.0f);
@@ -413,7 +387,7 @@ void DockApp::computeLayout() {
         }
     }
 
-    // Center icon row inside the live pill (even when pill width springs slightly ahead/behind)
+    // Equal leading and trailing insets on all four screen edges.
     float iconRowStart = (horiz ? (m_surfaceW - rawPillPrimary) * 0.5f : (m_surfaceH - rawPillPrimary) * 0.5f) + m_config.padding_x;
     float cursor = iconRowStart;
     float restCursor = (horiz ? m_restPillX : m_restPillY) + m_config.padding_x;
@@ -428,7 +402,7 @@ void DockApp::computeLayout() {
         float slotSpan = m_items[i].drawSize * p;
         float restSlotSpan = base * p;
         float bounce = launchBounceHeight(m_items[i].bouncePhase, base);
-        float lift = (m_items[i].drawSize - base) * 0.46f * p + bounce;
+        float lift = (m_items[i].drawSize - base) * iconFill * 0.5f * p + bounce;
 
         if (horiz) {
             float slotCx = cursor + slotSpan * 0.5f;
@@ -456,7 +430,7 @@ void DockApp::computeLayout() {
 
         cursor += slotSpan;
         restCursor += restSlotSpan;
-        if (static_cast<int>(i) == sepAfterIdx && sepGap > 0.5f) {
+        if (static_cast<int>(i) == sepAfterIdx && sepGap > 0.f) {
             // Center the separator exactly between the last pinned icon and the first unpinned icon
             // (accounting for the icon_spacing added before item i+1!)
             float nextP = (i + 1 < m_items.size()) ? std::clamp(m_items[i + 1].presenceSpring.val, 0.0f, 1.0f) : 1.0f;

@@ -949,7 +949,7 @@ void DockApp::onLayerClosed() {
 
 void DockApp::updateMinimizedGeometries() {
     if (!m_surface || !m_configured) return;
-    const float base = m_config.icon_size;
+    const float base = m_restIconSize;
     for (const auto &item : m_items) {
         if (item.removing || item.presenceSpring.val < 0.5f || item.windowUuids.empty()) continue;
         // Always report stable resting icon coordinates (never off-screen during hide, never 240Hz spam on hover!)

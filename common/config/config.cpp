@@ -191,6 +191,7 @@ DockConfig loadConfig() {
         else if (key == "dodge_maximized") cfg.dodge_maximized = parseBool(val);
         else if (key == "show_tooltips") cfg.show_tooltips = parseBool(val);
         else if (key == "show_indicators") cfg.show_indicators = parseBool(val);
+        else if (key == "hover_bloom") cfg.hover_bloom = parseBool(val);
         else if (key == "backdrop_fps") {
             int fps = parseInt(val, 0);
             cfg.backdrop_fps = fps <= 0 ? 0 : std::clamp(fps, 10, 360);
@@ -275,6 +276,7 @@ bool saveConfig(const DockConfig &cfg) {
     out << "dodge_maximized = " << (cfg.dodge_maximized ? "true" : "false") << "\n";
     out << "show_tooltips = " << (cfg.show_tooltips ? "true" : "false") << "\n";
     out << "show_indicators = " << (cfg.show_indicators ? "true" : "false") << "\n";
+    out << "hover_bloom = " << (cfg.hover_bloom ? "true" : "false") << "\n";
     out << "backdrop_fps = " << cfg.backdrop_fps << "\n\n";
 
     out << "[glass]\n";
