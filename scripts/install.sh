@@ -16,7 +16,7 @@ for arg in "$@"; do
         --keep-plasma) replace_panel=false ;;
         -h|--help)
             echo "Usage: $0 [--prebuilt] [--keep-plasma]"
-            echo "By default, back up and remove bottom Plasma task panels after Liquid Dock starts."
+            echo "By default, back up and remove bottom Plasma task, launcher and auto-hide panels after Liquid Dock starts."
             exit 0 ;;
         *) echo "Unknown installer option: $arg" >&2; exit 2 ;;
     esac
@@ -78,7 +78,7 @@ echo ""
 echo "Liquid Bar installed."
 echo "  Dock binary:     $BIN_DIR/liquid-dock"
 echo "  Notify binary:   $BIN_DIR/liquid-notify"
-echo "  Config file:     $HOME/.config/liquid-dock/config.ini"
+echo "  Config file:     $CONFIG_DIR/liquid-dock/config.ini"
 echo ""
 if [[ -n "${backup:-}" ]]; then
     echo "Restore the Plasma panel with $ROOT_DIR/scripts/uninstall.sh"
