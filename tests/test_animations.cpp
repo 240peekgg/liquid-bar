@@ -368,7 +368,40 @@ static void testPopupGeometry() {
     }
 }
 
+static void testBloomHandoff() {
+    for (int hz : {60, 120, 144, 240}) {
+        Spring1D old{1.f, 0.f}, next;
+        const float dt = 1.f / hz;
+        bool moving = false;
+        for (int frame = 1; frame <= hz; ++frame) {
+            moving = false;
+            const float previous = next.val;
+            stepHoverBloom(old, false, dt, moving);
+            stepHoverBloom(next, true, dt, moving);
+            assert(next.val >= previous && next.val <= 1.f);
+            assert(next.val - previous < 7.f * dt);
+            assert(std::abs(next.val + old.val - 1.f) < 0.001f);
+            if (frame == 1) assert(next.val < 0.05f && old.val > 0.95f);
+            if (frame == hz / 10) assert(next.val > 0.48f && next.val < 0.60f);
+        }
+        assert(!moving && old.val == 0.f && next.val == 1.f);
+        // Scrub repeatedly across the boundary, then leave the dock.
+        for (int frame = 0; frame < hz; ++frame) {
+            float previous = next.val;
+            stepHoverBloom(next, (frame / (hz / 20)) % 2, dt, moving);
+            assert(next.val >= 0.f && next.val <= 1.f);
+            assert(std::abs(next.val - previous) < 7.f * dt);
+        }
+        for (int frame = 0; frame < hz; ++frame) {
+            moving = false;
+            stepHoverBloom(next, false, dt, moving);
+        }
+        assert(!moving && next.val == 0.f && next.vel == 0.f);
+    }
+}
+
 int main() {
+    testBloomHandoff();
     testPopupGeometry();
     testSafeDt();
     testExpApproachMonotonicAndRateIndependent();

@@ -154,10 +154,10 @@ void DockApp::renderDockItem(cairo_t *cr, const DockItem &item, float visAlpha) 
             };
             paint(icon, art->centerX, art->centerY, art->span, itemAlpha,
                   m_animating ? CAIRO_FILTER_GOOD : CAIRO_FILTER_BEST);
-            if (item.hoverBloom > 0.01f) {
+            if (item.hoverBloom.val > 0.015f) {
                 if (auto *light = art->highlights(icon)) {
                     const double core = cairo_image_surface_get_width(light) * 0.5;
-                    paint(light, core, core, core, itemAlpha * item.hoverBloom * 0.72, CAIRO_FILTER_BILINEAR);
+                    paint(light, core, core, core, itemAlpha * item.hoverBloom.val * 0.72, CAIRO_FILTER_BILINEAR);
                 }
             }
         }

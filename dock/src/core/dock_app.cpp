@@ -518,7 +518,7 @@ void DockApp::rebuildItems() {
         Spring1D offsetSpring{0.0f, 0.0f};
         float bouncePhase = 0.0f;
         Spring1D presenceSpring{1.0f, 0.0f};
-        float hoverBloom = 0.0f;
+        Spring1D hoverBloom;
         float runningGlow = 0.0f;
         Spring1D activeGlowSpring{0.0f, 0.0f};
         float minDim = 0.0f;

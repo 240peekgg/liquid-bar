@@ -196,15 +196,9 @@ void DockApp::updateAnimations(float rawDt) {
 
     computeLayout();
     m_hoveredIdx = itemUnderPointer();
-    for (int i = 0; i < int(m_items.size()); ++i) {
-        auto &intensity = m_items[i].hoverBloom;
-        bool lit = m_config.hover_bloom && i == m_hoveredIdx && !m_launcher.isOpen();
-        // Shorten the tail on a direct switch so a fast swipe never lights up the whole row.
-        if (lit || intensity > 0.f) {
-            float rate = lit ? 28.f : (m_hoveredIdx >= 0 ? 72.f : 34.f);
-            intensity = expApproach(intensity, lit ? 1.f : 0.f, rate, dt, 0.025f, stillMoving);
-        }
-    }
+    const int lit = m_config.hover_bloom && !m_launcher.isOpen() ? m_hoveredIdx : -1;
+    for (size_t i = 0; i < m_items.size(); ++i)
+        stepHoverBloom(m_items[i].hoverBloom, int(i) == lit, dt, stillMoving);
     if (m_hoveredIdx < 0 || m_items[m_hoveredIdx].id != m_previewDismissedId) {
         m_previewDismissedId.clear();
     }

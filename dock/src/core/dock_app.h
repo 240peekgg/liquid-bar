@@ -79,7 +79,7 @@ struct DockItem {
     float bouncePhase = 0.0f;
     Spring1D presenceSpring{1.0f, 0.0f}; // 0 -> 1 bouncy pop-in, 1 -> 0 smooth collapse
     bool removing = false;
-    float hoverBloom = 0.0f;
+    Spring1D hoverBloom;
     float runningGlow = 0.0f;            // smooth 0 -> 1 indicator appearance
     Spring1D activeGlowSpring{0.0f, 0.0f}; // elastic active indicator morph
     float minDim = 0.0f;                 // smooth 0 -> 1 minimized/desktop-peek dimming

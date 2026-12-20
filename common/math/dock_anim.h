@@ -129,6 +129,13 @@ struct Spring1D {
     }
 };
 
+// The same critically damped response on both icons preserves total light
+// during a handoff. Reversals keep the current intensity and its velocity.
+inline void stepHoverBloom(Spring1D &light, bool hovered, float dt, bool &moving) {
+    if (!hovered && !light.val && !light.vel) return;
+    light.step(hovered ? 1.f : 0.f, 0.34f, 1.f, dt, 0.008f, 0.13f, moving);
+}
+
 // Volume-preserving Liquid Glass jelly squash-and-stretch factor from scalar velocity.
 // Returns {scaleAlongMotion, scalePerpendicular} such that along * perp == 1.0.
 struct JellyScale {
